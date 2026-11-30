@@ -1507,13 +1507,13 @@ client.on('messageCreate', async (message) => {
     return message.reply('🔒 **Mercado Fechado!**');
   }
 
-  if (command === 'sign') {
+if (command === 'sign') {
     if (!isCoach(member)) return message.reply('❌ Apenas Coaches/Owners podem fazer ofertas.');
     const coachTeam = getUserTeam(member);
     if (!coachTeam) return message.reply('❌ Você não pertence a nenhum time.');
     
     const targetUser = message.mentions.users.first();
-    if (!targetUser) return message.reply('❌ Mencione o jogador. Ex: `%sign @jogador [posições] [status] [informações]`');
+    if (!targetUser) return message.reply('❌ Mencione o jogador. Uso correto: `%sign @jogador [posição] [status] [informações adicionais opcional]`');
     
     const targetMember = await guild.members.fetch(targetUser.id).catch(() => null);
     if (!targetMember || targetUser.bot) return message.reply('❌ Jogador inválido.');
@@ -1526,9 +1526,17 @@ client.on('messageCreate', async (message) => {
     const teamRole = guild.roles.cache.get(coachTeam.roleId);
     if (teamRole && teamRole.members.size >= db.rosterLimit) return message.reply(`🔋 **Elenco Cheio!**`);
 
+    // Pega os argumentos ignorando a menção ao usuário
     const extraArgs = args.slice(1);
-    const posicoes = extraArgs[0] || 'N/A';
-    const statusCara = extraArgs[1] || 'N/A';
+    
+    // Valida se o usuário colocou pelo menos a Posição e o Status (2 argumentos após a menção)
+    if (extraArgs.length < 2) {
+      return message.reply('❌ Faltam dados obrigatórios! Uso correto: `%sign @jogador <posição> <status> [informações adicionais]`');
+    }
+
+    const posicoes = extraArgs[0];
+    const statusCara = extraArgs[1];
+    // As informações adicionais passam a ser opcionais (pega tudo que sobrar a partir do 3º argumento)
     const informacoesAdicionais = extraArgs.slice(2).join(' ') || 'Nenhuma informação adicional';
 
     const teamName = teamRole ? teamRole.name : 'NomeDoTime';
