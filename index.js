@@ -109,11 +109,10 @@ let db = {
   eliminatedChampionsRoles: [],
   teams: DEFAULT_TEAMS,
   verifyMessageId: null,
-  // Sistema de Levels
-  levelRoles: [], // Ex: [{ level: 5, roleId: '123...' }]
-  xpBoosts: [],   // Ex: [{ roleId: '123...', multiplier: 1.5 }]
-  levelStackMode: 'acumular', // 'acumular' ou 'substituir'
-  userLevels: {}  // Ex: { 'userId': { xp: 0, level: 0 } }
+  levelRoles: [], 
+  xpBoosts: [],   
+  levelStackMode: 'acumular', 
+  userLevels: {}  
 };
 
 const activeSchedules = [];
@@ -193,7 +192,6 @@ client.once('ready', async () => {
     console.error('[ERRO LIMPEZA SLASH]:', err);
   }
 
-  // Loop de fechamento automático de tickets após 1 hora (última mensagem de staff)
   setInterval(async () => {
     try {
       for (const [, guild] of client.guilds.cache) {
@@ -224,7 +222,6 @@ client.once('ready', async () => {
   }, 5 * 60 * 1000);
 });
 
-// Funções Auxiliares do Sistema de Levels
 function getXpNeededForNextLevel(level) {
   return 5 * (level * level) + 50 * level + 100;
 }
@@ -243,7 +240,6 @@ function getMemberMultiplier(member) {
 async function syncMemberLevelRoles(member, currentLevel) {
   if (!db.levelRoles || db.levelRoles.length === 0) return null;
   
-  // Ordena por nível crescente para garantir a ordem exata
   const sortedRewards = [...db.levelRoles].sort((a, b) => a.level - b.level);
   const eligibleRewards = sortedRewards.filter(r => currentLevel >= r.level);
   
@@ -253,7 +249,6 @@ async function syncMemberLevelRoles(member, currentLevel) {
 
   if (db.levelStackMode === 'substituir') {
     const highestReward = eligibleRewards[eligibleRewards.length - 1];
-    // Remove cargos de níveis inferiores ou superiores que não sejam o atual
     for (const reward of sortedRewards) {
       if (reward.roleId !== highestReward.roleId && member.roles.cache.has(reward.roleId)) {
         await member.roles.remove(reward.roleId).catch(() => {});
@@ -264,7 +259,6 @@ async function syncMemberLevelRoles(member, currentLevel) {
       highestAddedRole = highestReward.roleId;
     }
   } else {
-    // Modo 'acumular': entrega todos os cargos até o nível atual na ordem
     for (const reward of eligibleRewards) {
       if (!member.roles.cache.has(reward.roleId)) {
         await member.roles.add(reward.roleId).catch(() => {});
@@ -434,7 +428,6 @@ client.on('interactionCreate', async (interaction) => {
 client.on('messageCreate', async (message) => {
   if (message.author.bot || !message.guild) return;
 
-  // 1. Resposta automática na primeira mensagem do autor do ticket
   if (pendingTickets.has(message.channel.id)) {
     const ticketData = pendingTickets.get(message.channel.id);
     if (message.author.id === ticketData.openerId) {
@@ -480,7 +473,6 @@ client.on('messageCreate', async (message) => {
     }
   }
 
-  // 2. Filtro de Palavras Proibidas
   if (db.bannedWords && db.bannedWords.length > 0 && message.member && !isStaffOrOwner(message.member)) {
     const contentLower = message.content.toLowerCase();
     const hasBannedWord = db.bannedWords.some(word => contentLower.includes(word.toLowerCase()));
@@ -490,7 +482,6 @@ client.on('messageCreate', async (message) => {
     }
   }
 
-  // 3. Sistema de Ganho de XP por Interação (com cooldown de 60s e multiplicadores)
   if (!message.content.startsWith('%') && !message.content.startsWith('!') && message.member) {
     const now = Date.now();
     const lastXpTime = xpCooldowns.get(message.author.id) || 0;
@@ -503,7 +494,7 @@ client.on('messageCreate', async (message) => {
       }
 
       const userData = db.userLevels[message.author.id];
-      const baseXp = Math.floor(Math.random() * 11) + 15; // Entre 15 e 25 de XP base
+      const baseXp = Math.floor(Math.random() * 11) + 15; 
       const multiplier = getMemberMultiplier(message.member);
       const earnedXp = Math.round(baseXp * multiplier);
 
@@ -519,12 +510,18 @@ client.on('messageCreate', async (message) => {
       saveDatabase();
 
       if (leveledUp) {
-        const newRoleId = await syncMemberLevelRoles(message.member, userData.level);
-        let levelUpMsg = `🎉 Parabéns <@${message.author.id}>! Você subiu para o **Nível ${userData.level}**!`;
-        if (newRoleId) {
-          levelUpMsg += `\n🏆 Você desbloqueou o cargo <@&${newRoleId}>!`;
+        const isConfiguredLevelReward = db.levelRoles.some(r => r.level === userData.level);
+
+        if (isConfiguredLevelReward) {
+          const newRoleId = await syncMemberLevelRoles(message.member, userData.level);
+          let levelUpMsg = `🎉 Parabéns <@${message.author.id}>! Você atingiu o **Nível ${userData.level}**!`;
+          if (newRoleId) {
+            levelUpMsg += `\n🏆 Você desbloqueou o cargo <@&${newRoleId}>!`;
+          }
+          message.channel.send(levelUpMsg).catch(() => {});
+        } else {
+          await syncMemberLevelRoles(message.member, userData.level);
         }
-        message.channel.send(levelUpMsg).catch(() => {});
       }
     }
   }
@@ -538,7 +535,6 @@ client.on('messageCreate', async (message) => {
   const cmdCheck = argsCheck.shift().toLowerCase();
   const member = message.member;
 
-  // Comandos Públicos do Sistema de Levels (%rank e %top)
   if (cmdCheck === 'rank' || cmdCheck === 'level') {
     const targetUser = message.mentions.users.first() || message.author;
     const targetMember = await message.guild.members.fetch(targetUser.id).catch(() => null);
@@ -546,7 +542,6 @@ client.on('messageCreate', async (message) => {
     const nextLevelXp = getXpNeededForNextLevel(userData.level);
     const multiplier = targetMember ? getMemberMultiplier(targetMember) : 1;
 
-    // Calcula posição no ranking
     const sortedUsers = Object.entries(db.userLevels).sort((a, b) => {
       if (b[1].level !== a[1].level) return b[1].level - a[1].level;
       return b[1].xp - a[1].xp;
@@ -715,7 +710,7 @@ client.on('messageCreate', async (message) => {
     'setcommandschannel', 'setmarketchannel', 'setfachannel', 'setblacklistchannel', 
     'black', 'unblack', 'warn', 'agendar', 'desagendar', 'listagendados', 'limparnarracoes',
     'addpalavra', 'removepalavra', 'listapalavras', 'eliminado', 'deseliminar', 'tutorial', 'ticket', 'verificar',
-    'setlevelcargo', 'removelevelcargo', 'listalevels', 'modolevel', 'setxpboost', 'removexpboost', 'setlevel', 'setxp'
+    'setlevelcargo', 'removelevelcargo', 'listalevels', 'modolevel', 'setxpboost', 'removexpboost', 'setlevel', 'setxp', 'resetarxp', 'resetlevels'
   ].includes(cmdCheck);
 
   if (db.commandsChannelId && message.channel.id !== db.commandsChannelId && !isAdminOrStaffCmd && !isStaffOrOwner(member)) {
@@ -763,7 +758,7 @@ client.on('messageCreate', async (message) => {
     'setownercargos', 'addteam', 'addteams', 'removeteam', 
     'black', 'unblack', 'warn', 'agendar', 'desagendar', 'listagendados', 'limparnarracoes',
     'addpalavra', 'removepalavra', 'listapalavras', 'eliminado', 'deseliminar', 'tutorial', 'ticket', 'verificar',
-    'setlevelcargo', 'removelevelcargo', 'listalevels', 'modolevel', 'setxpboost', 'removexpboost', 'setlevel', 'setxp'
+    'setlevelcargo', 'removelevelcargo', 'listalevels', 'modolevel', 'setxpboost', 'removexpboost', 'setlevel', 'setxp', 'resetarxp', 'resetlevels'
   ];
 
   if (adminCommandsList.includes(command)) {
@@ -771,7 +766,17 @@ client.on('messageCreate', async (message) => {
       return message.reply('❌ Apenas Administradores, Staffs ou Donos podem usar este comando.');
     }
 
-    // --- COMANDOS DE CONFIGURAÇÃO DO SISTEMA DE LEVELS ---
+    if (command === 'resetarxp' || command === 'resetlevels') {
+      const confirmArg = args[0];
+      if (confirmArg !== 'confirmar') {
+        return message.reply('⚠️ **Atenção!** Isso vai apagar o XP e o Nível de **todos** os usuários do servidor!\nPara confirmar, digite: `%resetarxp confirmar`');
+      }
+
+      db.userLevels = {};
+      saveDatabase();
+      return message.reply('🔄 **Reset Concluído!** O XP e os níveis de todos os membros do servidor foram zerados com sucesso.');
+    }
+
     if (command === 'setlevelcargo') {
       const levelNum = parseInt(args[0]);
       const role = message.mentions.roles.first();
@@ -885,8 +890,6 @@ client.on('messageCreate', async (message) => {
 
       return message.reply(`✅ XP de <@${targetUser.id}> ajustado para **${newXp} XP** (Nível ${db.userLevels[targetUser.id].level}).`);
     }
-
-    // --- FIM DOS COMANDOS DE LEVELS ---
 
     if (command === 'verificar') {
       const embedVerify = new EmbedBuilder()
@@ -1021,17 +1024,17 @@ client.on('messageCreate', async (message) => {
     if (command === 'tutorial') {
       const embedTutorial = new EmbedBuilder()
         .setColor(0x00AE86)
-        .setTitle('📚 Tutorial Completo - Federation Café Bot')
+        .setTitle('📚 Tutorial Completo - Federação Café Bot')
         .setDescription('Aqui está a lista de todos os comandos e funções do bot organizadas para a administração e gestão da liga:')
         .addFields(
           { name: '⚙️ Comandos de Configuração e Gestão', value: '• `%setcommandschannel #canal`\n• `%setmarketchannel #canal`\n• `%setfachannel #canal`\n• `%setblacklistchannel #canal`\n• `%abrirjanela` / `%fecharjanela`\n• `%setrosterlimit <número>`\n• `%ticket` / `%verificar`' },
-          { name: '🏆 Sistema de Levels e Multiplicadores', value: '• `%rank` / `%top` (Membros)\n• `%setlevelcargo <nível> @Cargo` / `%removelevelcargo <nível>`\n• `%setxpboost @Cargo <mult>` / `%removexpboost @Cargo`\n• `%modolevel <acumular|substituir>` / `%listalevels`\n• `%setlevel @user <nível>` / `%setxp @user <xp>`' },
+          { name: '🏆 Sistema de Levels e Multiplicadores', value: '• `%rank` / `%top` (Membros)\n• `%setlevelcargo <nível> @Cargo` / `%removelevelcargo <nível>`\n• `%setxpboost @Cargo <mult>` / `%removexpboost @Cargo`\n• `%modolevel <acumular|substituir>` / `%listalevels`\n• `%setlevel @user <nível>` / `%setxp @user <xp>`\n• `%resetarxp confirmar`' },
           { name: '🛡️ Moderação, Punições, Filtro e Cup-Tied', value: '• `%warn @usuario <motivo>`\n• `%black @usuario <motivo> <tempo> <robux> <pix>`\n• `%unblack @usuario C <motivo>`\n• `%addpalavra` / `%removepalavra` / `%listapalavras`\n• `%eliminado @Time` / `%deseliminar @Time`' },
           { name: '👔 Gestão de Assistentes (Club Owners)', value: '• `%setassistent @jogador` - Atribui cargo de assistente a um membro do mesmo time.\n• `%removeassistent @jogador` - Remove o cargo de assistente.' },
           { name: '📅 Agendamento e Times', value: '• `%agendar` / `%listagendados` / `%desagendar`\n• `%teams` / `%roster` / `%addteam` / `%addteams` / `%removeteam`' },
           { name: '🔄 Mercado e Transmissões', value: '• `%sign` / `%release` / `%demand` / `!freeagency`\n• `%narrar` / `%listanarracoes` / `%limparnarracoes` / `%entrosar`' }
         )
-        .setFooter({ text: 'Federation Café - Todos os direitos reservados.' });
+        .setFooter({ text: 'Federação Café - Todos os direitos reservados.' });
 
       return message.reply({ embeds: [embedTutorial] });
     }
