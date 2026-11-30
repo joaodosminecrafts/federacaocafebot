@@ -112,7 +112,8 @@ let db = {
   levelRoles: [], 
   xpBoosts: [],   
   levelStackMode: 'acumular', 
-  userLevels: {}  
+  userLevels: {},
+  ticketsData: {}
 };
 
 const activeSchedules = [];
@@ -137,6 +138,7 @@ function loadDatabase() {
       if (!Array.isArray(db.xpBoosts)) db.xpBoosts = [];
       if (!db.levelStackMode) db.levelStackMode = 'acumular';
       if (!db.userLevels || typeof db.userLevels !== 'object') db.userLevels = {};
+      if (!db.ticketsData || typeof db.ticketsData !== 'object') db.ticketsData = {};
     } catch (e) {
       db.teams = DEFAULT_TEAMS;
       db.bannedWords = DEFAULT_BANNED_WORDS;
@@ -145,6 +147,7 @@ function loadDatabase() {
       db.xpBoosts = [];
       db.levelStackMode = 'acumular';
       db.userLevels = {};
+      db.ticketsData = {};
       saveDatabase();
     }
   } else {
@@ -179,6 +182,39 @@ const client = new Client({
   rest: { timeout: 60000, retries: 3 }
 });
 
+async function closeTicketAndNotify(channel, guild, reason, closedByTag) {
+  const ticketInfo = db.ticketsData[channel.id];
+  const openerId = ticketInfo ? ticketInfo.openerId : null;
+
+  if (openerId) {
+    const openerUser = await client.users.fetch(openerId).catch(() => null);
+    if (openerUser) {
+      const serverIcon = guild.iconURL({ dynamic: true, size: 256 }) || TICKET_THUMBNAIL;
+      const embedClosedDM = new EmbedBuilder()
+        .setColor(0x442604)
+        .setAuthor({ name: 'Federação Café - Suporte', iconURL: serverIcon })
+        .setTitle('🔒 Seu Ticket foi Fechado')
+        .setDescription(
+          `Olá <@${openerId}>, o seu ticket (**${channel.name}**) foi encerrado.\n\n` +
+          `📌 **Motivo:** ${reason}\n` +
+          `👤 **Fechado por:** ${closedByTag}`
+        )
+        .setThumbnail(serverIcon)
+        .setFooter({ text: 'Prezando por uma comunidade melhor.', iconURL: serverIcon })
+        .setTimestamp();
+
+      await openerUser.send({ embeds: [embedClosedDM] }).catch(() => {});
+    }
+  }
+
+  delete db.ticketsData[channel.id];
+  saveDatabase();
+  pendingTickets.delete(channel.id);
+  lockedTickets.delete(channel.id);
+
+  await channel.delete(`Ticket fechado: ${reason}`).catch(() => {});
+}
+
 client.once('ready', async () => {
   console.log(`[Discord] ✅ Bot online como: ${client.user.tag}`);
 
@@ -210,8 +246,12 @@ client.once('ready', async () => {
           if (diffHours >= 1) {
             const authorMember = await guild.members.fetch(lastMsg.author.id).catch(() => null);
             if (authorMember && isStaffOrOwner(authorMember)) {
-              pendingTickets.delete(channel.id);
-              await channel.delete('Fechamento automático por inatividade (1h após resposta da Staff).').catch(() => {});
+              await closeTicketAndNotify(
+                channel, 
+                guild, 
+                'Inatividade (1 hora sem resposta após o atendimento da Staff).', 
+                'Sistema Automático'
+              );
             }
           }
         }
@@ -348,7 +388,9 @@ client.on('interactionCreate', async (interaction) => {
 
   if (customId === 'fechar_ticket') {
     const member = interaction.member;
-    const isOwnerOfTicket = interaction.channel.name.includes(member.user.username.toLowerCase().replace(/[^a-z0-9]/g, ''));
+    const ticketInfo = db.ticketsData[interaction.channel.id];
+    const isOwnerOfTicket = (ticketInfo && ticketInfo.openerId === member.id) || 
+                            interaction.channel.name.includes(member.user.username.toLowerCase().replace(/[^a-z0-9]/g, ''));
     
     if (!isOwnerOfTicket && !isStaffOrOwner(member)) {
       return interaction.reply({
@@ -357,13 +399,15 @@ client.on('interactionCreate', async (interaction) => {
       });
     }
 
-    pendingTickets.delete(interaction.channel.id);
-    lockedTickets.delete(interaction.channel.id);
-
-    await interaction.reply({ content: '🔒 Fechando este ticket em instantes...', ephemeral: true });
-    setTimeout(() => {
-      interaction.channel.delete().catch(() => {});
-    }, 2000);
+    await interaction.reply({ content: '🔒 Fechando este ticket e notificando o usuário...', ephemeral: true });
+    setTimeout(async () => {
+      await closeTicketAndNotify(
+        interaction.channel, 
+        interaction.guild, 
+        'Atendimento finalizado (Fechado pelo botão do ticket).', 
+        `<@${member.id}> (${member.user.tag})`
+      );
+    }, 1500);
     return;
   }
 
@@ -397,6 +441,8 @@ client.on('interactionCreate', async (interaction) => {
       });
 
       pendingTickets.set(ticketChannel.id, { openerId: member.id, type: customId });
+      db.ticketsData[ticketChannel.id] = { openerId: member.id, type: customId };
+      saveDatabase();
 
       const embedTicketOpened = new EmbedBuilder()
         .setColor(0xF1C40F)
@@ -535,6 +581,144 @@ client.on('messageCreate', async (message) => {
   const cmdCheck = argsCheck.shift().toLowerCase();
   const member = message.member;
 
+  if (cmdCheck === 'lockticket') {
+    if (!isStaffOrOwner(member)) return message.reply('❌ Apenas staff.');
+    if (!message.channel.name.startsWith('ticket-')) return message.reply('⚠️ Este comando só pode ser usado dentro de um canal de ticket.');
+    
+    lockedTickets.add(message.channel.id);
+    return message.reply('🔒 **Fechamento automático desativado** para este ticket.');
+  }
+
+  if (cmdCheck === 'unlockticket') {
+    if (!isStaffOrOwner(member)) return message.reply('❌ Apenas staff.');
+    if (!message.channel.name.startsWith('ticket-')) return message.reply('⚠️ Este comando só pode ser usado dentro de um canal de ticket.');
+    
+    lockedTickets.delete(message.channel.id);
+    return message.reply('🔓 **Fechamento automático reativado** para este ticket.');
+  }
+
+  if (cmdCheck === 'fecharticket') {
+    if (!isStaffOrOwner(member)) return message.reply('❌ Apenas staff pode usar este comando.');
+    if (!message.channel.name.startsWith('ticket-')) {
+      return message.reply('⚠️ Este comando só pode ser usado dentro de um canal de ticket.');
+    }
+
+    const reason = argsCheck.join(' ') || 'Não especificado pela administração.';
+    await message.reply(`🔒 Fechando o ticket em instantes... **Motivo:** ${reason}`);
+
+    setTimeout(async () => {
+      await closeTicketAndNotify(
+        message.channel,
+        message.guild,
+        reason,
+        `<@${member.id}> (${member.user.tag})`
+      );
+    }, 1500);
+    return;
+  }
+
+  if (cmdCheck === 'narrar') {
+    const targetNarrarChannel = '1553887041689751664';
+    const allowedNarrarRole = '1527044059976175738';
+
+    if (message.channel.id !== targetNarrarChannel) {
+      const tempMsg = await message.reply(`⚠️ O comando \`%narrar\` só pode ser usado no canal <#${targetNarrarChannel}>!`);
+      setTimeout(() => {
+        message.delete().catch(() => {});
+        tempMsg.delete().catch(() => {});
+      }, 5000);
+      return;
+    }
+
+    if (!member.roles.cache.has(allowedNarrarRole) && !member.permissions.has(PermissionsBitField.Flags.Administrator)) {
+      return message.reply('❌ Apenas quem possui o cargo de Narrador pode usar este comando.');
+    }
+
+    if (argsCheck.length < 3) {
+      return message.reply('❌ Formato incorreto! Uso: `%narrar :emoji1: :emoji2: NomeDaTransmissora`');
+    }
+
+    const emoji1 = argsCheck[0];
+    const emoji2 = argsCheck[1];
+    const transmissora = argsCheck.slice(2).join(' ');
+
+    const matchKey = [emoji1, emoji2].sort().join('_VS_');
+
+    if (narratedGames.some(g => g.matchKey === matchKey)) {
+      return message.reply('⚠️ Esse jogo já vai ser narrado!');
+    }
+
+    const narrationId = Math.floor(1000 + Math.random() * 9000);
+
+    narratedGames.push({
+      id: narrationId,
+      matchKey,
+      emoji1,
+      emoji2,
+      transmissora,
+      narratorId: member.id
+    });
+
+    const formattedMsg = 
+      `## ☕ | BroadCaster 🎥\n` +
+      `**Game: ( ${emoji1} ⚔️ ${emoji2} )**\n\n\n` +
+      `**BroadCaster:** __${transmissora}__`;
+
+    return message.channel.send(formattedMsg);
+  }
+
+  if (cmdCheck === 'entrosar') {
+    const targetEntrosarChannel = '1526123188101320837';
+    if (message.channel.id !== targetEntrosarChannel) {
+      const tempMsg = await message.reply(`⚠️ O comando \`%entrosar\` só pode ser usado no canal <#${targetEntrosarChannel}>!`);
+      setTimeout(() => {
+        message.delete().catch(() => {});
+        tempMsg.delete().catch(() => {});
+      }, 5000);
+      return;
+    }
+
+    const now = Date.now();
+    const cooldownTime = 3 * 60 * 60 * 1000;
+    if (entrosarCooldowns.has(member.id)) {
+      const expirationTime = entrosarCooldowns.get(member.id) + cooldownTime;
+      if (now < expirationTime) {
+        const timeLeft = Math.ceil((expirationTime - now) / (60 * 1000));
+        const hoursLeft = (timeLeft / 60).toFixed(1);
+        return message.reply(`⏳ Calma aí! Você precisa esperar mais aprox. **${hoursLeft} horas** para usar o \`%entrosar\` novamente.`);
+      }
+    }
+
+    entrosarCooldowns.set(member.id, now);
+
+    const chance = Math.random();
+    if (chance < 0.5) {
+      return message.reply('✅ Permissão para entrosar liberada!');
+    } else {
+      return message.reply('⛔ Permissão para entrosar negada!');
+    }
+  }
+
+  const isAdminOrStaffCmd = [
+    'setcommandschannel', 'setmarketchannel', 'setfachannel', 'setblacklistchannel', 
+    'black', 'unblack', 'warn', 'agendar', 'desagendar', 'listagendados', 'limparnarracoes',
+    'addpalavra', 'removepalavra', 'listapalavras', 'eliminado', 'deseliminar', 'tutorial', 'ticket', 'verificar',
+    'setlevelcargo', 'removelevelcargo', 'listalevels', 'modolevel', 'setxpboost', 'removexpboost', 'setlevel', 'setxp', 'resetarxp', 'resetlevels',
+    'lockticket', 'unlockticket', 'fecharticket'
+  ].includes(cmdCheck);
+
+  if (db.commandsChannelId && message.channel.id !== db.commandsChannelId && !isAdminOrStaffCmd && !isStaffOrOwner(member)) {
+    const targetChannel = message.guild.channels.cache.get(db.commandsChannelId);
+    const channelMention = targetChannel ? `${targetChannel}` : 'no canal correto';
+
+    const tempMsg = await message.reply(`⚠️ Você só pode usar comandos em ${channelMention}!`);
+    setTimeout(() => {
+      message.delete().catch(() => {});
+      tempMsg.delete().catch(() => {});
+    }, 5000);
+    return;
+  }
+
   if (cmdCheck === 'rank' || cmdCheck === 'level') {
     const targetUser = message.mentions.users.first() || message.author;
     const targetMember = await message.guild.members.fetch(targetUser.id).catch(() => null);
@@ -591,72 +775,6 @@ client.on('messageCreate', async (message) => {
     return message.reply({ embeds: [embedTop] });
   }
 
-  if (cmdCheck === 'lockticket') {
-    if (!isStaffOrOwner(member)) return message.reply('❌ Apenas staff.');
-    if (!message.channel.name.startsWith('ticket-')) return message.reply('⚠️ Este comando só pode ser usado dentro de um canal de ticket.');
-    
-    lockedTickets.add(message.channel.id);
-    return message.reply('🔒 **Fechamento automático desativado** para este ticket.');
-  }
-
-  if (cmdCheck === 'unlockticket') {
-    if (!isStaffOrOwner(member)) return message.reply('❌ Apenas staff.');
-    if (!message.channel.name.startsWith('ticket-')) return message.reply('⚠️ Este comando só pode ser usado dentro de um canal de ticket.');
-    
-    lockedTickets.delete(message.channel.id);
-    return message.reply('🔓 **Fechamento automático reativado** para este ticket.');
-  }
-
-  if (cmdCheck === 'narrar') {
-    const targetNarrarChannel = '1553887041689751664';
-    const allowedNarrarRole = '1527044059976175738';
-
-    if (message.channel.id !== targetNarrarChannel) {
-      const tempMsg = await message.reply(`⚠️ O comando \`%narrar\` só pode ser usado no canal <#${targetNarrarChannel}>!`);
-      setTimeout(() => {
-        message.delete().catch(() => {});
-        tempMsg.delete().catch(() => {});
-      }, 5000);
-      return;
-    }
-
-    if (!member.roles.cache.has(allowedNarrarRole) && !member.permissions.has(PermissionsBitField.Flags.Administrator)) {
-      return message.reply('❌ Apenas quem possui o cargo de Narrador pode usar este comando.');
-    }
-
-    if (argsCheck.length < 3) {
-      return message.reply('❌ Formato incorreto! Uso: `%narrar :emoji1: :emoji2: NomeDaTransmissora`');
-    }
-
-    const emoji1 = argsCheck[0];
-    const emoji2 = argsCheck[1];
-    const transmissora = argsCheck.slice(2).join(' ');
-
-    const matchKey = [emoji1, emoji2].sort().join('_VS_');
-
-    if (narratedGames.some(g => g.matchKey === matchKey)) {
-      return message.reply('⚠️ Esse jogo já vai ser narrado!');
-    }
-
-    const narrationId = Math.floor(1000 + Math.random() * 9000);
-
-    narratedGames.push({
-      id: narrationId,
-      matchKey,
-      emoji1,
-      emoji2,
-      transmissora,
-      narratorId: member.id
-    });
-
-    const formattedMsg = 
-      `## ☕ | BroadCaster 🎥\n` +
-      `**Game: ( ${emoji1} ⚔️ ${emoji2} )**\n\n\n` +
-      `**BroadCaster:** __${transmissora}__`;
-
-    return message.channel.send(formattedMsg);
-  }
-
   if (cmdCheck === 'listanarracoes') {
     if (narratedGames.length === 0) {
       return message.reply('📋 Não há jogos registados para narração no momento.');
@@ -672,57 +790,6 @@ client.on('messageCreate', async (message) => {
       .setDescription(lista);
 
     return message.reply({ embeds: [embed] });
-  }
-
-  if (cmdCheck === 'entrosar') {
-    const targetEntrosarChannel = '1526123188101320837';
-    if (message.channel.id !== targetEntrosarChannel) {
-      const tempMsg = await message.reply(`⚠️ O comando \`%entrosar\` só pode ser usado no canal <#${targetEntrosarChannel}>!`);
-      setTimeout(() => {
-        message.delete().catch(() => {});
-        tempMsg.delete().catch(() => {});
-      }, 5000);
-      return;
-    }
-
-    const now = Date.now();
-    const cooldownTime = 3 * 60 * 60 * 1000;
-    if (entrosarCooldowns.has(member.id)) {
-      const expirationTime = entrosarCooldowns.get(member.id) + cooldownTime;
-      if (now < expirationTime) {
-        const timeLeft = Math.ceil((expirationTime - now) / (60 * 1000));
-        const hoursLeft = (timeLeft / 60).toFixed(1);
-        return message.reply(`⏳ Calma aí! Você precisa esperar mais aprox. **${hoursLeft} horas** para usar o \`%entrosar\` novamente.`);
-      }
-    }
-
-    entrosarCooldowns.set(member.id, now);
-
-    const chance = Math.random();
-    if (chance < 0.5) {
-      return message.reply('✅ Permissão para entrosar liberada!');
-    } else {
-      return message.reply('⛔ Permissão para entrosar negada!');
-    }
-  }
-
-  const isAdminOrStaffCmd = [
-    'setcommandschannel', 'setmarketchannel', 'setfachannel', 'setblacklistchannel', 
-    'black', 'unblack', 'warn', 'agendar', 'desagendar', 'listagendados', 'limparnarracoes',
-    'addpalavra', 'removepalavra', 'listapalavras', 'eliminado', 'deseliminar', 'tutorial', 'ticket', 'verificar',
-    'setlevelcargo', 'removelevelcargo', 'listalevels', 'modolevel', 'setxpboost', 'removexpboost', 'setlevel', 'setxp', 'resetarxp', 'resetlevels'
-  ].includes(cmdCheck);
-
-  if (db.commandsChannelId && message.channel.id !== db.commandsChannelId && !isAdminOrStaffCmd && !isStaffOrOwner(member)) {
-    const targetChannel = message.guild.channels.cache.get(db.commandsChannelId);
-    const channelMention = targetChannel ? `${targetChannel}` : 'no canal correto';
-
-    const tempMsg = await message.reply(`⚠️ Você só pode usar comandos em ${channelMention}!`);
-    setTimeout(() => {
-      message.delete().catch(() => {});
-      tempMsg.delete().catch(() => {});
-    }, 5000);
-    return;
   }
 
   if (isCmdExclamation) {
@@ -751,6 +818,7 @@ client.on('messageCreate', async (message) => {
   const args = message.content.slice(1).trim().split(/ +/);
   const command = args.shift().toLowerCase();
   const guild = message.guild;
+  const serverLogoUrl = guild.iconURL({ dynamic: true, size: 256 }) || TICKET_THUMBNAIL;
 
   const adminCommandsList = [
     'abrirjanela', 'fecharjanela', 'setmarketchannel', 'setfachannel', 
@@ -908,7 +976,7 @@ client.on('messageCreate', async (message) => {
     if (command === 'ticket') {
       const embedTicketPanel = new EmbedBuilder()
         .setColor(0x442604)
-        .setAuthor({ name: 'Federação Café ☕ 🍵', iconURL: TICKET_THUMBNAIL })
+        .setAuthor({ name: 'Federação Café ☕ 🍵', iconURL: serverLogoUrl })
         .setTitle('Informações do Ticket')
         .setDescription(
           `• Não abra ticket por brincadeiras, isso resultará em uma punição.\n` +
@@ -916,7 +984,7 @@ client.on('messageCreate', async (message) => {
           `• Leia a mensagem quando abrir ticket.\n\n` +
           `Prezando por uma comunidade melhor. ☕ 🍵`
         )
-        .setThumbnail(TICKET_THUMBNAIL)
+        .setThumbnail(serverLogoUrl)
         .setTimestamp();
 
       const row1 = new ActionRowBuilder().addComponents(
@@ -1027,7 +1095,7 @@ client.on('messageCreate', async (message) => {
         .setTitle('📚 Tutorial Completo - Federação Café Bot')
         .setDescription('Aqui está a lista de todos os comandos e funções do bot organizadas para a administração e gestão da liga:')
         .addFields(
-          { name: '⚙️ Comandos de Configuração e Gestão', value: '• `%setcommandschannel #canal`\n• `%setmarketchannel #canal`\n• `%setfachannel #canal`\n• `%setblacklistchannel #canal`\n• `%abrirjanela` / `%fecharjanela`\n• `%setrosterlimit <número>`\n• `%ticket` / `%verificar`' },
+          { name: '⚙️ Comandos de Configuração e Gestão', value: '• `%setcommandschannel #canal`\n• `%setmarketchannel #canal`\n• `%setfachannel #canal`\n• `%setblacklistchannel #canal`\n• `%abrirjanela` / `%fecharjanela`\n• `%setrosterlimit <número>`\n• `%ticket` / `%verificar` / `%fecharticket <motivo>`' },
           { name: '🏆 Sistema de Levels e Multiplicadores', value: '• `%rank` / `%top` (Membros)\n• `%setlevelcargo <nível> @Cargo` / `%removelevelcargo <nível>`\n• `%setxpboost @Cargo <mult>` / `%removexpboost @Cargo`\n• `%modolevel <acumular|substituir>` / `%listalevels`\n• `%setlevel @user <nível>` / `%setxp @user <xp>`\n• `%resetarxp confirmar`' },
           { name: '🛡️ Moderação, Punições, Filtro e Cup-Tied', value: '• `%warn @usuario <motivo>`\n• `%black @usuario <motivo> <tempo> <robux> <pix>`\n• `%unblack @usuario C <motivo>`\n• `%addpalavra` / `%removepalavra` / `%listapalavras`\n• `%eliminado @Time` / `%deseliminar @Time`' },
           { name: '👔 Gestão de Assistentes (Club Owners)', value: '• `%setassistent @jogador` - Atribui cargo de assistente a um membro do mesmo time.\n• `%removeassistent @jogador` - Remove o cargo de assistente.' },
@@ -1130,21 +1198,35 @@ client.on('messageCreate', async (message) => {
       const robuxEmoji = '<:robux:1553191661545193603>';
       const pixEmoji = '<:pix:1560853388034445485>';
 
+      const baseDescription = 
+        `**Nick:** ${targetUser}\n` +
+        `**Motivo:** ${motivoVal}\n` +
+        `**Tempo:** ${tempoVal}\n` +
+        `**Bail:** ${robuxVal} ${robuxEmoji} ${pixVal} ${pixEmoji}`;
+
       const embed = new EmbedBuilder()
         .setColor(0x2B2D31)
+        .setDescription(baseDescription)
+        .setThumbnail(serverLogoUrl)
+        .setFooter({ text: 'Prezando por uma comunidade melhor.', iconURL: serverLogoUrl });
+
+      const embedDM = new EmbedBuilder()
+        .setColor(0x2B2D31)
+        .setTitle('⛔ Você foi Blacklistado - Federação Café')
         .setDescription(
-          `**Nick:** ${targetUser}\n` +
-          `**Motivo:** ${motivoVal}\n` +
-          `**Tempo:** ${tempoVal}\n` +
-          `**Bail:** ${robuxVal} ${robuxEmoji} ${pixVal} ${pixEmoji}`
+          `${baseDescription}\n\n` +
+          `🔗 **Entre no servidor de Ban Appeals para justificar/pagar seu banimento:**\nhttps://discord.gg/pfPKPPaUuN`
         )
-        .setThumbnail(guild.iconURL({ dynamic: true, size: 256 }))
-        .setFooter({ text: 'Prezando por uma comunidade melhor.', iconURL: TICKET_THUMBNAIL });
+        .setThumbnail(serverLogoUrl)
+        .setFooter({ text: 'Prezando por uma comunidade melhor.', iconURL: serverLogoUrl });
 
       const attachment = message.attachments.first();
       if (attachment && attachment.contentType && attachment.contentType.startsWith('image/')) {
         embed.setImage(attachment.url);
+        embedDM.setImage(attachment.url);
       }
+
+      await targetUser.send({ embeds: [embedDM] }).catch(() => {});
 
       const banContent = `Banimento registrado por: <@${member.id}>`;
       await blacklistChannel.send({ content: banContent, embeds: [embed] });
@@ -1154,7 +1236,7 @@ client.on('messageCreate', async (message) => {
           deleteMessageSeconds: 3600, 
           reason: `Blacklist: ${motivoVal} | Aplicado por: ${message.author.tag}` 
         });
-        return message.reply(`✅ Registrado em ${blacklistChannel} e **${targetUser.tag} foi banido**!`);
+        return message.reply(`✅ Registrado em ${blacklistChannel}, DM enviada e **${targetUser.tag} foi banido**!`);
       } catch (err) {
         return message.reply(`✅ Registrado em ${blacklistChannel}, mas ⚠️ **não foi possível banir o usuário**.`);
       }
@@ -1188,8 +1270,8 @@ client.on('messageCreate', async (message) => {
           `**Usuário:** ${targetUser.username}\n` +
           `**Estado:** ${emojiStatus} ${estadoFinal}`
         )
-        .setThumbnail(guild.iconURL({ dynamic: true, size: 256 }))
-        .setFooter({ text: 'Prezando por uma comunidade melhor.', iconURL: TICKET_THUMBNAIL });
+        .setThumbnail(serverLogoUrl)
+        .setFooter({ text: 'Prezando por uma comunidade melhor.', iconURL: serverLogoUrl });
 
       const appealContent = `Apelação registrada por: <@${member.id}>`;
       await blacklistChannel.send({ content: appealContent, embeds: [embed] });
@@ -1450,16 +1532,14 @@ client.on('messageCreate', async (message) => {
     const informacoesAdicionais = extraArgs.slice(2).join(' ') || 'Nenhuma informação adicional';
 
     const teamName = teamRole ? teamRole.name : 'NomeDoTime';
-
-    const avatarUrl = 'https://cdn.discordapp.com/icons/1463007976670498900/a_2fc2b2afa81fdc27762088d5dab31498.gif?size=256';
     const bannerUrl = 'https://i.ibb.co/0pRJcfsP/Superliga-Caf-MPS-94.png';
-    let teamThumbnail = teamRole && teamRole.iconURL ? teamRole.iconURL() : avatarUrl;
+    const teamThumbnail = (teamRole && typeof teamRole.iconURL === 'function' && teamRole.iconURL()) ? teamRole.iconURL({ dynamic: true, size: 256 }) : serverLogoUrl;
 
     const proposalId = Date.now().toString();
 
     const embedContract = new EmbedBuilder()
       .setColor(0x442604)
-      .setAuthor({ name: 'Federação Café', iconURL: avatarUrl })
+      .setAuthor({ name: 'Federação Café', iconURL: serverLogoUrl })
       .setDescription(
         `Proposta da Federação Café ☕<:cafe:1560387904792961106>\n\n` +
         `📋 **Contrato:**\n` +
@@ -1475,7 +1555,7 @@ client.on('messageCreate', async (message) => {
       )
       .setImage(bannerUrl)
       .setThumbnail(teamThumbnail)
-      .setFooter({ text: `Prezando Por Uma Comunidade Melhor. | ID: ${proposalId}`, iconURL: avatarUrl })
+      .setFooter({ text: `Prezando Por Uma Comunidade Melhor. | ID: ${proposalId}`, iconURL: serverLogoUrl })
       .setTimestamp();
 
     const row = new ActionRowBuilder().addComponents(
@@ -1505,14 +1585,14 @@ client.on('messageCreate', async (message) => {
         if (i.customId === `decline_${proposalId}`) {
           const embedDeclined = new EmbedBuilder()
             .setColor(0x442604)
-            .setAuthor({ name: 'Federação Café', iconURL: avatarUrl })
+            .setAuthor({ name: 'Federação Café', iconURL: serverLogoUrl })
             .setDescription(
               `Contrato Recusado. ⛔\n\n` +
               `**Você Recusou o Contrato.** ⛔\n` +
               `Você recusou o contrato de **${teamName}**!`
             )
             .setThumbnail(teamThumbnail)
-            .setFooter({ text: 'Prezando Por Uma Comunidade Melhor.', iconURL: avatarUrl })
+            .setFooter({ text: 'Prezando Por Uma Comunidade Melhor.', iconURL: serverLogoUrl })
             .setTimestamp();
 
           collector.stop();
@@ -1528,22 +1608,39 @@ client.on('messageCreate', async (message) => {
           if (teamRole) await targetMember.roles.add(teamRole).catch(() => {});
 
           const marketChannel = guild.channels.cache.get(db.marketChannelId);
+          const timestampSec = Math.floor(Date.now() / 1000);
+          const currentServerLogo = guild.iconURL({ dynamic: true, size: 256 }) || TICKET_THUMBNAIL;
+          const currentTeamThumb = (teamRole && typeof teamRole.iconURL === 'function' && teamRole.iconURL()) ? teamRole.iconURL({ dynamic: true, size: 256 }) : currentServerLogo;
+
           const embedLog = new EmbedBuilder()
-            .setColor(0x442604)
+            .setColor(0xD35400)
+            .setAuthor({ name: 'Federação Café - Transaction', iconURL: currentServerLogo })
             .setTitle('Offer Accepted')
-            .setDescription(`<@${targetUser.id}> entrou para ${coachTeam.emoji} <@&${coachTeam.roleId}>`);
+            .setDescription(`<@${targetUser.id}> foi **contratado pelo** <@&${coachTeam.roleId}> ${coachTeam.emoji}:`)
+            .setThumbnail(currentTeamThumb)
+            .addFields(
+              { name: 'Player 🥷', value: `<@${targetUser.id}>`, inline: true },
+              { name: 'Owner 🕴️', value: `<@${member.id}>`, inline: true },
+              { name: 'Team 🛒', value: `<@&${coachTeam.roleId}> ${coachTeam.emoji}:`, inline: true },
+              { name: 'Position 🎯', value: `${posicoes}`, inline: true },
+              { name: 'Status 📋', value: `${statusCara}`, inline: true },
+              { name: 'Informations: 📄', value: `${informacoesAdicionais}`, inline: true },
+              { name: 'Date 📆', value: `<t:${timestampSec}:F>`, inline: false }
+            )
+            .setFooter({ text: 'Prezando por uma comunidade melhor.', iconURL: currentServerLogo });
+
           if (marketChannel) await marketChannel.send({ embeds: [embedLog] }).catch(() => {});
 
           const embedAccepted = new EmbedBuilder()
             .setColor(0x442604)
-            .setAuthor({ name: 'Federação Café', iconURL: avatarUrl })
+            .setAuthor({ name: 'Federação Café', iconURL: currentServerLogo })
             .setDescription(
               `Contrato Aceito. ✅\n\n` +
               `**Você aceitou o Contrato!** ✅\n` +
               `Parabéns!, você está no **${teamName}**!`
             )
-            .setThumbnail(teamThumbnail)
-            .setFooter({ text: 'Prezando Por Uma Comunidade Melhor.', iconURL: avatarUrl })
+            .setThumbnail(currentTeamThumb)
+            .setFooter({ text: 'Prezando Por Uma Comunidade Melhor.', iconURL: currentServerLogo })
             .setTimestamp();
 
           collector.stop();
@@ -1570,8 +1667,25 @@ client.on('messageCreate', async (message) => {
 
     const teamRole = guild.roles.cache.get(team.roleId);
     if (teamRole) await targetMember.roles.remove(teamRole);
+
     const marketChannel = guild.channels.cache.get(db.marketChannelId);
-    const embed = new EmbedBuilder().setColor(0x442604).setTitle('Player Released').setDescription(`<@${targetUser.id}> dispensado de ${team.emoji}`);
+    const timestampSec = Math.floor(Date.now() / 1000);
+    const userAvatar = targetUser.displayAvatarURL({ dynamic: true, size: 256 });
+
+    const embed = new EmbedBuilder()
+      .setColor(0xE74C3C)
+      .setAuthor({ name: 'Federação Café - Transaction', iconURL: serverLogoUrl })
+      .setTitle('Player Released')
+      .setDescription(`<@${targetUser.id}> foi **demitido pelo** <@&${team.roleId}> ${team.emoji}:`)
+      .setThumbnail(userAvatar)
+      .addFields(
+        { name: 'Player 🥷', value: `<@${targetUser.id}>`, inline: true },
+        { name: 'Owner 🕴️', value: `<@${member.id}>`, inline: true },
+        { name: 'Team 🛒', value: `<@&${team.roleId}> ${team.emoji}:`, inline: true },
+        { name: 'Date 📆', value: `<t:${timestampSec}:F>`, inline: false }
+      )
+      .setFooter({ text: 'Prezando por uma comunidade melhor.', iconURL: serverLogoUrl });
+
     if (marketChannel) await marketChannel.send({ embeds: [embed] });
     return message.reply(`✅ Jogador dispensado.`);
   }
@@ -1586,8 +1700,24 @@ client.on('messageCreate', async (message) => {
 
     const teamRole = guild.roles.cache.get(team.roleId);
     if (teamRole) await member.roles.remove(teamRole);
+
     const marketChannel = guild.channels.cache.get(db.marketChannelId);
-    const embed = new EmbedBuilder().setColor(0x442604).setTitle('Contract Terminated').setDescription(`<@${member.id}> saiu de ${team.emoji}`);
+    const timestampSec = Math.floor(Date.now() / 1000);
+    const userAvatar = message.author.displayAvatarURL({ dynamic: true, size: 256 });
+
+    const embed = new EmbedBuilder()
+      .setColor(0x00A8FF)
+      .setAuthor({ name: 'Federação Café - Transaction', iconURL: serverLogoUrl })
+      .setTitle('Player Demanded')
+      .setDescription(`<@${member.id}> se **auto-demitiu de** <@&${team.roleId}> ${team.emoji}:`)
+      .setThumbnail(userAvatar)
+      .addFields(
+        { name: 'Player 🥷', value: `<@${member.id}>`, inline: true },
+        { name: 'Team 🛒', value: `<@&${team.roleId}> ${team.emoji}:`, inline: true },
+        { name: 'Date 📆', value: `<t:${timestampSec}:F>`, inline: false }
+      )
+      .setFooter({ text: 'Prezando por uma comunidade melhor.', iconURL: serverLogoUrl });
+
     if (marketChannel) await marketChannel.send({ embeds: [embed] });
     return message.reply(`✅ Você saiu do time.`);
   }
