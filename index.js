@@ -108,7 +108,12 @@ let db = {
   bannedWords: DEFAULT_BANNED_WORDS,
   eliminatedChampionsRoles: [],
   teams: DEFAULT_TEAMS,
-  verifyMessageId: null
+  verifyMessageId: null,
+  // Sistema de Levels
+  levelRoles: [], // Ex: [{ level: 5, roleId: '123...' }]
+  xpBoosts: [],   // Ex: [{ roleId: '123...', multiplier: 1.5 }]
+  levelStackMode: 'acumular', // 'acumular' ou 'substituir'
+  userLevels: {}  // Ex: { 'userId': { xp: 0, level: 0 } }
 };
 
 const activeSchedules = [];
@@ -116,6 +121,7 @@ const entrosarCooldowns = new Map();
 const narratedGames = []; 
 const lockedTickets = new Set();
 const pendingTickets = new Map();
+const xpCooldowns = new Map();
 
 function loadDatabase() {
   if (fs.existsSync(DB_PATH)) {
@@ -128,10 +134,18 @@ function loadDatabase() {
         db.bannedWords = DEFAULT_BANNED_WORDS;
       }
       if (!Array.isArray(db.eliminatedChampionsRoles)) db.eliminatedChampionsRoles = [];
+      if (!Array.isArray(db.levelRoles)) db.levelRoles = [];
+      if (!Array.isArray(db.xpBoosts)) db.xpBoosts = [];
+      if (!db.levelStackMode) db.levelStackMode = 'acumular';
+      if (!db.userLevels || typeof db.userLevels !== 'object') db.userLevels = {};
     } catch (e) {
       db.teams = DEFAULT_TEAMS;
       db.bannedWords = DEFAULT_BANNED_WORDS;
       db.eliminatedChampionsRoles = [];
+      db.levelRoles = [];
+      db.xpBoosts = [];
+      db.levelStackMode = 'acumular';
+      db.userLevels = {};
       saveDatabase();
     }
   } else {
@@ -209,6 +223,58 @@ client.once('ready', async () => {
     }
   }, 5 * 60 * 1000);
 });
+
+// Funções Auxiliares do Sistema de Levels
+function getXpNeededForNextLevel(level) {
+  return 5 * (level * level) + 50 * level + 100;
+}
+
+function getMemberMultiplier(member) {
+  if (!db.xpBoosts || db.xpBoosts.length === 0) return 1;
+  let maxMult = 1;
+  for (const boost of db.xpBoosts) {
+    if (member.roles.cache.has(boost.roleId) && boost.multiplier > maxMult) {
+      maxMult = boost.multiplier;
+    }
+  }
+  return maxMult;
+}
+
+async function syncMemberLevelRoles(member, currentLevel) {
+  if (!db.levelRoles || db.levelRoles.length === 0) return null;
+  
+  // Ordena por nível crescente para garantir a ordem exata
+  const sortedRewards = [...db.levelRoles].sort((a, b) => a.level - b.level);
+  const eligibleRewards = sortedRewards.filter(r => currentLevel >= r.level);
+  
+  if (eligibleRewards.length === 0) return null;
+
+  let highestAddedRole = null;
+
+  if (db.levelStackMode === 'substituir') {
+    const highestReward = eligibleRewards[eligibleRewards.length - 1];
+    // Remove cargos de níveis inferiores ou superiores que não sejam o atual
+    for (const reward of sortedRewards) {
+      if (reward.roleId !== highestReward.roleId && member.roles.cache.has(reward.roleId)) {
+        await member.roles.remove(reward.roleId).catch(() => {});
+      }
+    }
+    if (!member.roles.cache.has(highestReward.roleId)) {
+      await member.roles.add(highestReward.roleId).catch(() => {});
+      highestAddedRole = highestReward.roleId;
+    }
+  } else {
+    // Modo 'acumular': entrega todos os cargos até o nível atual na ordem
+    for (const reward of eligibleRewards) {
+      if (!member.roles.cache.has(reward.roleId)) {
+        await member.roles.add(reward.roleId).catch(() => {});
+        highestAddedRole = reward.roleId;
+      }
+    }
+  }
+
+  return highestAddedRole;
+}
 
 function getUserTeam(member) {
   return db.teams.find(t => member.roles.cache.has(t.roleId));
@@ -307,7 +373,6 @@ client.on('interactionCreate', async (interaction) => {
     return;
   }
 
-  // Nota: 'parceria' foi removida daqui dos tipos de ticket válidos
   const ticketTypes = ['duvida', 'denuncia', 'inscrever', 'compra', 'transmissor'];
   if (ticketTypes.includes(customId)) {
     const guild = interaction.guild;
@@ -369,6 +434,7 @@ client.on('interactionCreate', async (interaction) => {
 client.on('messageCreate', async (message) => {
   if (message.author.bot || !message.guild) return;
 
+  // 1. Resposta automática na primeira mensagem do autor do ticket
   if (pendingTickets.has(message.channel.id)) {
     const ticketData = pendingTickets.get(message.channel.id);
     if (message.author.id === ticketData.openerId) {
@@ -414,12 +480,52 @@ client.on('messageCreate', async (message) => {
     }
   }
 
+  // 2. Filtro de Palavras Proibidas
   if (db.bannedWords && db.bannedWords.length > 0 && message.member && !isStaffOrOwner(message.member)) {
     const contentLower = message.content.toLowerCase();
     const hasBannedWord = db.bannedWords.some(word => contentLower.includes(word.toLowerCase()));
     if (hasBannedWord) {
       await message.delete().catch(() => {});
       return;
+    }
+  }
+
+  // 3. Sistema de Ganho de XP por Interação (com cooldown de 60s e multiplicadores)
+  if (!message.content.startsWith('%') && !message.content.startsWith('!') && message.member) {
+    const now = Date.now();
+    const lastXpTime = xpCooldowns.get(message.author.id) || 0;
+    
+    if (now - lastXpTime >= 60000) {
+      xpCooldowns.set(message.author.id, now);
+      
+      if (!db.userLevels[message.author.id]) {
+        db.userLevels[message.author.id] = { xp: 0, level: 0 };
+      }
+
+      const userData = db.userLevels[message.author.id];
+      const baseXp = Math.floor(Math.random() * 11) + 15; // Entre 15 e 25 de XP base
+      const multiplier = getMemberMultiplier(message.member);
+      const earnedXp = Math.round(baseXp * multiplier);
+
+      userData.xp += earnedXp;
+      let leveledUp = false;
+
+      while (userData.xp >= getXpNeededForNextLevel(userData.level)) {
+        userData.xp -= getXpNeededForNextLevel(userData.level);
+        userData.level += 1;
+        leveledUp = true;
+      }
+
+      saveDatabase();
+
+      if (leveledUp) {
+        const newRoleId = await syncMemberLevelRoles(message.member, userData.level);
+        let levelUpMsg = `🎉 Parabéns <@${message.author.id}>! Você subiu para o **Nível ${userData.level}**!`;
+        if (newRoleId) {
+          levelUpMsg += `\n🏆 Você desbloqueou o cargo <@&${newRoleId}>!`;
+        }
+        message.channel.send(levelUpMsg).catch(() => {});
+      }
     }
   }
 
@@ -431,6 +537,64 @@ client.on('messageCreate', async (message) => {
   const argsCheck = message.content.slice(1).trim().split(/ +/);
   const cmdCheck = argsCheck.shift().toLowerCase();
   const member = message.member;
+
+  // Comandos Públicos do Sistema de Levels (%rank e %top)
+  if (cmdCheck === 'rank' || cmdCheck === 'level') {
+    const targetUser = message.mentions.users.first() || message.author;
+    const targetMember = await message.guild.members.fetch(targetUser.id).catch(() => null);
+    const userData = db.userLevels[targetUser.id] || { xp: 0, level: 0 };
+    const nextLevelXp = getXpNeededForNextLevel(userData.level);
+    const multiplier = targetMember ? getMemberMultiplier(targetMember) : 1;
+
+    // Calcula posição no ranking
+    const sortedUsers = Object.entries(db.userLevels).sort((a, b) => {
+      if (b[1].level !== a[1].level) return b[1].level - a[1].level;
+      return b[1].xp - a[1].xp;
+    });
+    const rankPos = sortedUsers.findIndex(([id]) => id === targetUser.id) + 1;
+
+    const progressBlocks = Math.min(10, Math.floor((userData.xp / nextLevelXp) * 10));
+    const progressBar = '🟨'.repeat(progressBlocks) + '⬛'.repeat(10 - progressBlocks);
+
+    const embedRank = new EmbedBuilder()
+      .setColor(0xFFE500)
+      .setAuthor({ name: `Rank de ${targetUser.username}`, iconURL: targetUser.displayAvatarURL({ dynamic: true }) })
+      .setThumbnail(targetUser.displayAvatarURL({ dynamic: true, size: 256 }))
+      .addFields(
+        { name: '🏆 Nível', value: `**${userData.level}**`, inline: true },
+        { name: '📊 Posição', value: rankPos > 0 ? `**#${rankPos}**` : 'N/A', inline: true },
+        { name: '⚡ Bônus XP', value: `**${multiplier}x**`, inline: true },
+        { name: `✨ Experiência (${userData.xp} / ${nextLevelXp} XP)`, value: progressBar }
+      );
+
+    return message.reply({ embeds: [embedRank] });
+  }
+
+  if (cmdCheck === 'top' || cmdCheck === 'leaderboard') {
+    const sortedUsers = Object.entries(db.userLevels)
+      .sort((a, b) => {
+        if (b[1].level !== a[1].level) return b[1].level - a[1].level;
+        return b[1].xp - a[1].xp;
+      })
+      .slice(0, 10);
+
+    if (sortedUsers.length === 0) {
+      return message.reply('📋 Ainda ninguém pontuou no ranking de níveis.');
+    }
+
+    const description = sortedUsers.map(([userId, data], index) => {
+      const medal = index === 0 ? '🥇' : index === 1 ? '🥈' : index === 2 ? '🥉' : `**#${index + 1}**`;
+      return `${medal} <@${userId}> — **Nível ${data.level}** (${data.xp} XP)`;
+    }).join('\n');
+
+    const embedTop = new EmbedBuilder()
+      .setColor(0xFFE500)
+      .setTitle('🏆 Top 10 - Ranking de Interação')
+      .setDescription(description)
+      .setThumbnail(message.guild.iconURL({ dynamic: true }));
+
+    return message.reply({ embeds: [embedTop] });
+  }
 
   if (cmdCheck === 'lockticket') {
     if (!isStaffOrOwner(member)) return message.reply('❌ Apenas staff.');
@@ -550,7 +714,8 @@ client.on('messageCreate', async (message) => {
   const isAdminOrStaffCmd = [
     'setcommandschannel', 'setmarketchannel', 'setfachannel', 'setblacklistchannel', 
     'black', 'unblack', 'warn', 'agendar', 'desagendar', 'listagendados', 'limparnarracoes',
-    'addpalavra', 'removepalavra', 'listapalavras', 'eliminado', 'deseliminar', 'tutorial', 'ticket', 'verificar'
+    'addpalavra', 'removepalavra', 'listapalavras', 'eliminado', 'deseliminar', 'tutorial', 'ticket', 'verificar',
+    'setlevelcargo', 'removelevelcargo', 'listalevels', 'modolevel', 'setxpboost', 'removexpboost', 'setlevel', 'setxp'
   ].includes(cmdCheck);
 
   if (db.commandsChannelId && message.channel.id !== db.commandsChannelId && !isAdminOrStaffCmd && !isStaffOrOwner(member)) {
@@ -597,13 +762,131 @@ client.on('messageCreate', async (message) => {
     'setblacklistchannel', 'setcommandschannel', 'setrosterlimit', 
     'setownercargos', 'addteam', 'addteams', 'removeteam', 
     'black', 'unblack', 'warn', 'agendar', 'desagendar', 'listagendados', 'limparnarracoes',
-    'addpalavra', 'removepalavra', 'listapalavras', 'eliminado', 'deseliminar', 'tutorial', 'ticket', 'verificar'
+    'addpalavra', 'removepalavra', 'listapalavras', 'eliminado', 'deseliminar', 'tutorial', 'ticket', 'verificar',
+    'setlevelcargo', 'removelevelcargo', 'listalevels', 'modolevel', 'setxpboost', 'removexpboost', 'setlevel', 'setxp'
   ];
 
   if (adminCommandsList.includes(command)) {
     if (!isStaffOrOwner(member)) {
       return message.reply('❌ Apenas Administradores, Staffs ou Donos podem usar este comando.');
     }
+
+    // --- COMANDOS DE CONFIGURAÇÃO DO SISTEMA DE LEVELS ---
+    if (command === 'setlevelcargo') {
+      const levelNum = parseInt(args[0]);
+      const role = message.mentions.roles.first();
+      if (isNaN(levelNum) || levelNum < 1 || !role) {
+        return message.reply('❌ Uso correto: `%setlevelcargo <nível> @Cargo` (Ex: `%setlevelcargo 5 @MembroAtivo`)');
+      }
+
+      db.levelRoles = db.levelRoles.filter(r => r.level !== levelNum);
+      db.levelRoles.push({ level: levelNum, roleId: role.id });
+      db.levelRoles.sort((a, b) => a.level - b.level);
+      saveDatabase();
+
+      return message.reply(`✅ Cargo ${role} configurado para o **Nível ${levelNum}**!`);
+    }
+
+    if (command === 'removelevelcargo') {
+      const levelNum = parseInt(args[0]);
+      if (isNaN(levelNum)) return message.reply('❌ Informe o número do nível. Ex: `%removelevelcargo 5`');
+
+      const beforeLen = db.levelRoles.length;
+      db.levelRoles = db.levelRoles.filter(r => r.level !== levelNum);
+      if (db.levelRoles.length === beforeLen) return message.reply('❌ Não há nenhum cargo configurado para esse nível.');
+
+      saveDatabase();
+      return message.reply(`🗑️ Recompensa do **Nível ${levelNum}** removida!`);
+    }
+
+    if (command === 'modolevel') {
+      const mode = (args[0] || '').toLowerCase();
+      if (mode !== 'acumular' && mode !== 'substituir') {
+        return message.reply('❌ Escolha entre `acumular` (mantém todos os cargos de nível) ou `substituir` (troca o cargo antigo pelo novo). Ex: `%modolevel substituir`');
+      }
+      db.levelStackMode = mode;
+      saveDatabase();
+      return message.reply(`✅ Modo de entrega de cargos atualizado para: **${mode.toUpperCase()}**.`);
+    }
+
+    if (command === 'setxpboost') {
+      const role = message.mentions.roles.first();
+      const multStr = args.find(a => !a.startsWith('<@'));
+      const mult = parseFloat(multStr);
+
+      if (!role || isNaN(mult) || mult <= 0) {
+        return message.reply('❌ Uso correto: `%setxpboost @Cargo <multiplicador>` (Ex: `%setxpboost @Booster 1.5` ou `%setxpboost @VIP 2`)');
+      }
+
+      db.xpBoosts = db.xpBoosts.filter(b => b.roleId !== role.id);
+      db.xpBoosts.push({ roleId: role.id, multiplier: mult });
+      saveDatabase();
+
+      return message.reply(`⚡ Multiplicador de **${mult}x XP** ativado para quem tiver o cargo ${role}!`);
+    }
+
+    if (command === 'removexpboost') {
+      const role = message.mentions.roles.first();
+      if (!role) return message.reply('❌ Mencione o cargo. Ex: `%removexpboost @Booster`');
+
+      db.xpBoosts = db.xpBoosts.filter(b => b.roleId !== role.id);
+      saveDatabase();
+      return message.reply(`🗑️ Multiplicador de XP removido do cargo ${role}.`);
+    }
+
+    if (command === 'listalevels') {
+      const rolesList = db.levelRoles.length > 0
+        ? [...db.levelRoles].sort((a, b) => a.level - b.level).map(r => `• **Nível ${r.level}** ➔ <@&${r.roleId}>`).join('\n')
+        : '*Nenhum cargo por nível configurado.*';
+
+      const boostsList = db.xpBoosts.length > 0
+        ? db.xpBoosts.map(b => `• <@&${b.roleId}> ➔ **${b.multiplier}x XP**`).join('\n')
+        : '*Nenhum multiplicador configurado.*';
+
+      const embedLevels = new EmbedBuilder()
+        .setColor(0xFFE500)
+        .setTitle('⚙️ Configuração do Sistema de Níveis')
+        .addFields(
+          { name: `🏆 Cargos por Nível (Modo: ${db.levelStackMode.toUpperCase()})`, value: rolesList },
+          { name: '⚡ Multiplicadores de XP', value: boostsList }
+        );
+
+      return message.reply({ embeds: [embedLevels] });
+    }
+
+    if (command === 'setlevel') {
+      const targetUser = message.mentions.users.first();
+      const newLevel = parseInt(args.find(a => !a.startsWith('<@')));
+      if (!targetUser || isNaN(newLevel) || newLevel < 0) {
+        return message.reply('❌ Uso correto: `%setlevel @usuario <nível>`');
+      }
+
+      db.userLevels[targetUser.id] = { xp: 0, level: newLevel };
+      saveDatabase();
+
+      const targetMember = await guild.members.fetch(targetUser.id).catch(() => null);
+      if (targetMember) {
+        await syncMemberLevelRoles(targetMember, newLevel);
+      }
+
+      return message.reply(`✅ Nível de <@${targetUser.id}> definido para **${newLevel}** e cargos sincronizados!`);
+    }
+
+    if (command === 'setxp') {
+      const targetUser = message.mentions.users.first();
+      const newXp = parseInt(args.find(a => !a.startsWith('<@')));
+      if (!targetUser || isNaN(newXp) || newXp < 0) {
+        return message.reply('❌ Uso correto: `%setxp @usuario <quantidade_xp>`');
+      }
+
+      if (!db.userLevels[targetUser.id]) db.userLevels[targetUser.id] = { xp: 0, level: 0 };
+      db.userLevels[targetUser.id].xp = newXp;
+      saveDatabase();
+
+      return message.reply(`✅ XP de <@${targetUser.id}> ajustado para **${newXp} XP** (Nível ${db.userLevels[targetUser.id].level}).`);
+    }
+
+    // --- FIM DOS COMANDOS DE LEVELS ---
 
     if (command === 'verificar') {
       const embedVerify = new EmbedBuilder()
@@ -633,7 +916,6 @@ client.on('messageCreate', async (message) => {
         .setThumbnail(TICKET_THUMBNAIL)
         .setTimestamp();
 
-      // Botão de Parceria removido daqui (agora tem apenas Dúvida, Denúncia, Se Inscrever, Compra e Transmissor)
       const row1 = new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId('duvida').setLabel('DÚVIDA').setStyle(ButtonStyle.Primary).setEmoji('🤔'),
         new ButtonBuilder().setCustomId('denuncia').setLabel('DENÚNCIA').setStyle(ButtonStyle.Danger).setEmoji('💸'),
@@ -743,6 +1025,7 @@ client.on('messageCreate', async (message) => {
         .setDescription('Aqui está a lista de todos os comandos e funções do bot organizadas para a administração e gestão da liga:')
         .addFields(
           { name: '⚙️ Comandos de Configuração e Gestão', value: '• `%setcommandschannel #canal`\n• `%setmarketchannel #canal`\n• `%setfachannel #canal`\n• `%setblacklistchannel #canal`\n• `%abrirjanela` / `%fecharjanela`\n• `%setrosterlimit <número>`\n• `%ticket` / `%verificar`' },
+          { name: '🏆 Sistema de Levels e Multiplicadores', value: '• `%rank` / `%top` (Membros)\n• `%setlevelcargo <nível> @Cargo` / `%removelevelcargo <nível>`\n• `%setxpboost @Cargo <mult>` / `%removexpboost @Cargo`\n• `%modolevel <acumular|substituir>` / `%listalevels`\n• `%setlevel @user <nível>` / `%setxp @user <xp>`' },
           { name: '🛡️ Moderação, Punições, Filtro e Cup-Tied', value: '• `%warn @usuario <motivo>`\n• `%black @usuario <motivo> <tempo> <robux> <pix>`\n• `%unblack @usuario C <motivo>`\n• `%addpalavra` / `%removepalavra` / `%listapalavras`\n• `%eliminado @Time` / `%deseliminar @Time`' },
           { name: '👔 Gestão de Assistentes (Club Owners)', value: '• `%setassistent @jogador` - Atribui cargo de assistente a um membro do mesmo time.\n• `%removeassistent @jogador` - Remove o cargo de assistente.' },
           { name: '📅 Agendamento e Times', value: '• `%agendar` / `%listagendados` / `%desagendar`\n• `%teams` / `%roster` / `%addteam` / `%addteams` / `%removeteam`' },
@@ -1282,8 +1565,8 @@ client.on('messageCreate', async (message) => {
       await targetMember.roles.add(CUP_TIED_ROLE_ID).catch(() => {});
     }
 
-    const teamRole = guild.channels.cache.get(team.roleId) || guild.roles.cache.get(team.roleId);
-    if (teamRole && typeof teamRole.members !== 'undefined') await targetMember.roles.remove(teamRole);
+    const teamRole = guild.roles.cache.get(team.roleId);
+    if (teamRole) await targetMember.roles.remove(teamRole);
     const marketChannel = guild.channels.cache.get(db.marketChannelId);
     const embed = new EmbedBuilder().setColor(0x442604).setTitle('Player Released').setDescription(`<@${targetUser.id}> dispensado de ${team.emoji}`);
     if (marketChannel) await marketChannel.send({ embeds: [embed] });
