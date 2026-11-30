@@ -36,7 +36,6 @@ const OWNER_ROLE_ID = '1526639797920075936';
 
 const TICKET_CATEGORY_ID = '1463015225241632788';
 
-const TICKET_BANNER = 'https://i.ibb.co/0pRJcfsP/Superliga-Caf-MPS-94.png'; 
 const TICKET_THUMBNAIL = 'https://cdn.discordapp.com/icons/1463007976670498900/a_2fc2b2afa81fdc27762088d5dab31498.gif?size=256';
 
 const DEFAULT_TEAMS = [
@@ -246,7 +245,6 @@ function parseIntervalToMs(intervalStr) {
   return null;
 }
 
-// Eventos de Reação para o cargo de Verificado
 client.on('messageReactionAdd', async (reaction, user) => {
   if (user.bot) return;
   if (reaction.partial) {
@@ -283,7 +281,6 @@ client.on('messageReactionRemove', async (reaction, user) => {
   }
 });
 
-// Manipulador de Interações (Botões de Tickets)
 client.on('interactionCreate', async (interaction) => {
   if (!interaction.isButton()) return;
 
@@ -310,7 +307,8 @@ client.on('interactionCreate', async (interaction) => {
     return;
   }
 
-  const ticketTypes = ['duvida', 'denuncia', 'parceria', 'inscrever', 'compra', 'transmissor'];
+  // Nota: 'parceria' foi removida daqui dos tipos de ticket válidos
+  const ticketTypes = ['duvida', 'denuncia', 'inscrever', 'compra', 'transmissor'];
   if (ticketTypes.includes(customId)) {
     const guild = interaction.guild;
     const member = interaction.member;
@@ -379,13 +377,7 @@ client.on('messageCreate', async (message) => {
       const footerNote = `\n\n-# Essa resposta é automática e não é modificada por IA.`;
       const userMention = `<@${ticketData.openerId}>`;
 
-      if (ticketData.type === 'parceria') {
-        await message.reply(
-          `${userMention} 👋 **Atenção antes de aguardar atendimento:**\n` +
-          `📌 Envie agora o **texto da sua parceria** junto com o **link do seu servidor do Discord** (mínimo de 100 membros).` +
-          footerNote
-        );
-      } else if (ticketData.type === 'duvida') {
+      if (ticketData.type === 'duvida') {
         await message.reply(
           `${userMention} 🤔 **Para agilizar o seu atendimento:**\n` +
           `📌 Escreva a sua **dúvida completa** logo abaixo. Não mande apenas "oi" ou "olá"!` +
@@ -638,18 +630,17 @@ client.on('messageCreate', async (message) => {
           `• Leia a mensagem quando abrir ticket.\n\n` +
           `Prezando por uma comunidade melhor. ☕ 🍵`
         )
-        .setImage(TICKET_BANNER)
         .setThumbnail(TICKET_THUMBNAIL)
         .setTimestamp();
 
+      // Botão de Parceria removido daqui (agora tem apenas Dúvida, Denúncia, Se Inscrever, Compra e Transmissor)
       const row1 = new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId('duvida').setLabel('DÚVIDA').setStyle(ButtonStyle.Primary).setEmoji('🤔'),
         new ButtonBuilder().setCustomId('denuncia').setLabel('DENÚNCIA').setStyle(ButtonStyle.Danger).setEmoji('💸'),
-        new ButtonBuilder().setCustomId('parceria').setLabel('PARCERIA').setStyle(ButtonStyle.Success).setEmoji('🤝')
+        new ButtonBuilder().setCustomId('inscrever').setLabel('SE INSCREVER').setStyle(ButtonStyle.Secondary).setEmoji('✔️')
       );
 
       const row2 = new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId('inscrever').setLabel('SE INSCREVER').setStyle(ButtonStyle.Secondary).setEmoji('✔️'),
         new ButtonBuilder().setCustomId('compra').setLabel('COMPRA').setStyle(ButtonStyle.Secondary).setEmoji('🛒'),
         new ButtonBuilder().setCustomId('transmissor').setLabel('SER TRANSMISSOR').setStyle(ButtonStyle.Primary).setEmoji('🎧')
       );
