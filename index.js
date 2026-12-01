@@ -27,12 +27,12 @@ app.listen(PORT, () => console.log(`[Express] Servidor ativo na porta ${PORT}`))
 const DB_PATH = path.join(__dirname, 'league_config.json');
 
 const CUP_TIED_ROLE_ID = '1572396208482426910';
-const ASSISTANT_ROLE_ID = '1565186858382528593';
+const DEFAULT_ASSISTANT_ROLE_ID = '1565186858382528593';
+const DEFAULT_CLUB_OWNER_ROLE_ID = '1548868495138361414';
 const VERIFIED_ROLE_ID = '1526089498570522666';
 
 const STAFF_TEST_ROLE_ID = '1558230381868752906';
 const STAFF_ROLE_ID = '1527141858239709234';
-const OWNER_ROLE_ID = '1526639797920075936';
 
 const TICKET_CATEGORY_ID = '1463015225241632788';
 
@@ -97,22 +97,46 @@ const DEFAULT_BANNED_WORDS = [
   "desgraca", "desgraça", "cu", "bbum", "bunda", "bumbum"
 ];
 
+const DEFAULT_LEVEL_ROLES = [
+  { level: 5, roleId: '15768211304491254330' },
+  { level: 20, roleId: '1576822058778624181' },
+  { level: 50, roleId: '1576822342670098533' },
+  { level: 75, roleId: '1576822415433146470' },
+  { level: 100, roleId: '1576822561323618525' }
+];
+
+const DEFAULT_XP_BOOSTS = [
+  { roleId: '1561031946727985172', multiplier: 1.3 },
+  { roleId: '1561032090483433482', multiplier: 1.6 },
+  { roleId: '1549810805745258526', multiplier: 1.8 },
+  { roleId: '1561032205432524851', multiplier: 2.0 }
+];
+
+const DEFAULT_SCRIM_ROLES = [
+  '1561031946727985172',
+  '1561032090483433482',
+  '1561032205432524851',
+  '1549810805745258526'
+];
+
 let db = {
   marketOpen: true,
-  marketChannelId: '', 
-  faChannelId: '', 
-  scrimChannelId: '', 
-  lfPingRoleId: '',
-  blacklistChannelId: '', 
-  commandsChannelId: '', 
+  marketChannelId: '1546946269413384255', 
+  faChannelId: '1527738994505547856', 
+  scrimChannelId: '1560793091852472380', 
+  lfPingRoleId: '1561032921878634598',
+  blacklistChannelId: '1561555340992974858', 
+  commandsChannelId: '1551316268790059148', 
   rosterLimit: 20,
-  ownerRoleIds: [], 
+  ownerRoleIds: [DEFAULT_CLUB_OWNER_ROLE_ID], 
+  assistantRoleId: DEFAULT_ASSISTANT_ROLE_ID,
   bannedWords: DEFAULT_BANNED_WORDS,
   eliminatedChampionsRoles: [],
   teams: DEFAULT_TEAMS,
   verifyMessageId: null,
-  levelRoles: [], 
-  xpBoosts: [],   
+  levelRoles: DEFAULT_LEVEL_ROLES, 
+  xpBoosts: DEFAULT_XP_BOOSTS,   
+  scrimAllowedRoles: DEFAULT_SCRIM_ROLES,
   levelStackMode: 'acumular', 
   userLevels: {},
   ticketsData: {}
@@ -120,7 +144,7 @@ let db = {
 
 const activeSchedules = [];
 const entrosarCooldowns = new Map(); 
-const narratedGames = []; 
+const scrimCooldowns = new Map(); // 👈 Novo mapa para controlar o cooldown do %scrim
 const lockedTickets = new Set();
 const pendingTickets = new Map();
 const xpCooldowns = new Map();
@@ -130,42 +154,66 @@ function loadDatabase() {
     try {
       const data = fs.readFileSync(DB_PATH, 'utf-8');
       const parsed = JSON.parse(data);
-      db = { ...db, ...parsed };
+      
+      db = {
+        ...db,
+        ...parsed,
+        marketChannelId: parsed.marketChannelId || db.marketChannelId,
+        faChannelId: parsed.faChannelId || db.faChannelId,
+        scrimChannelId: parsed.scrimChannelId || db.scrimChannelId,
+        lfPingRoleId: parsed.lfPingRoleId || db.lfPingRoleId,
+        blacklistChannelId: parsed.blacklistChannelId || db.blacklistChannelId,
+        commandsChannelId: parsed.commandsChannelId || db.commandsChannelId,
+        rosterLimit: parsed.rosterLimit || db.rosterLimit,
+        assistantRoleId: parsed.assistantRoleId || db.assistantRoleId
+      };
+
+      if (!Array.isArray(db.ownerRoleIds) || db.ownerRoleIds.length === 0) {
+        db.ownerRoleIds = [DEFAULT_CLUB_OWNER_ROLE_ID];
+      }
       if (!db.teams || db.teams.length === 0) db.teams = DEFAULT_TEAMS;
       if (!Array.isArray(db.bannedWords) || db.bannedWords.length === 0) {
         db.bannedWords = DEFAULT_BANNED_WORDS;
       }
       if (!Array.isArray(db.eliminatedChampionsRoles)) db.eliminatedChampionsRoles = [];
-      if (!Array.isArray(db.levelRoles)) db.levelRoles = [];
-      if (!Array.isArray(db.xpBoosts)) db.xpBoosts = [];
+      if (!Array.isArray(db.levelRoles) || db.levelRoles.length === 0) db.levelRoles = DEFAULT_LEVEL_ROLES;
+      if (!Array.isArray(db.xpBoosts) || db.xpBoosts.length === 0) db.xpBoosts = DEFAULT_XP_BOOSTS;
+      if (!Array.isArray(db.scrimAllowedRoles) || db.scrimAllowedRoles.length === 0) db.scrimAllowedRoles = DEFAULT_SCRIM_ROLES;
       if (!db.levelStackMode) db.levelStackMode = 'acumular';
-      if (!db.userLevels || typeof db.userLevels !== 'object') db.userLevels = {};
+      if (!db.userLevels || typeof db.userLevels !== 'object' || Array.isArray(db.userLevels)) {
+        db.userLevels = {};
+      }
       if (!db.ticketsData || typeof db.ticketsData !== 'object') db.ticketsData = {};
+
+      saveDatabase();
     } catch (e) {
-      db.teams = DEFAULT_TEAMS;
-      db.bannedWords = DEFAULT_BANNED_WORDS;
-      db.eliminatedChampionsRoles = [];
-      db.levelRoles = [];
-      db.xpBoosts = [];
-      db.levelStackMode = 'acumular';
-      db.userLevels = {};
-      db.ticketsData = {};
+      console.error('[DB] Erro ao ler league_config.json:', e);
       saveDatabase();
     }
   } else {
-    db.bannedWords = DEFAULT_BANNED_WORDS;
-    db.eliminatedChampionsRoles = [];
     saveDatabase();
   }
 }
 
 function saveDatabase() {
   try {
-    fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2));
-  } catch (e) {}
+    const tempPath = `${DB_PATH}.tmp`;
+    fs.writeFileSync(tempPath, JSON.stringify(db, null, 2), 'utf-8');
+    fs.renameSync(tempPath, DB_PATH);
+  } catch (e) {
+    try {
+      fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2), 'utf-8');
+    } catch (err) {
+      console.error('[DB] Erro ao salvar league_config.json:', err);
+    }
+  }
 }
 
 loadDatabase();
+
+setInterval(() => {
+  saveDatabase();
+}, 60 * 1000);
 
 const client = new Client({
   intents: [
@@ -183,6 +231,38 @@ const client = new Client({
   ],
   rest: { timeout: 60000, retries: 3 }
 });
+
+// ================= FUNÇÕES DE PERMISSÃO =================
+
+function isAnyStaff(member) {
+  if (!member) return false;
+  if (member.permissions.has(PermissionsBitField.Flags.Administrator)) return true;
+  return member.roles.cache.has(STAFF_TEST_ROLE_ID) || member.roles.cache.has(STAFF_ROLE_ID);
+}
+
+function isFullStaff(member) {
+  if (!member) return false;
+  if (member.permissions.has(PermissionsBitField.Flags.Administrator)) return true;
+  return member.roles.cache.has(STAFF_ROLE_ID);
+}
+
+function isAdmin(member) {
+  if (!member) return false;
+  return member.permissions.has(PermissionsBitField.Flags.Administrator);
+}
+
+function isCoach(member) {
+  if (!member) return false;
+  if (member.permissions.has(PermissionsBitField.Flags.Administrator)) return true;
+  if (member.roles.cache.has(DEFAULT_CLUB_OWNER_ROLE_ID)) return true;
+  return db.ownerRoleIds.some(rId => member.roles.cache.has(rId));
+}
+
+function canUseScrim(member) {
+  if (!member) return false;
+  if (isAnyStaff(member)) return true;
+  return db.scrimAllowedRoles.some(roleId => member.roles.cache.has(roleId));
+}
 
 async function closeTicketAndNotify(channel, guild, reason, closedByTag) {
   const ticketInfo = db.ticketsData[channel.id];
@@ -247,7 +327,7 @@ client.once('ready', async () => {
 
           if (diffHours >= 1) {
             const authorMember = await guild.members.fetch(lastMsg.author.id).catch(() => null);
-            if (authorMember && isStaffOrOwner(authorMember)) {
+            if (authorMember && isAnyStaff(authorMember)) {
               await closeTicketAndNotify(
                 channel, 
                 guild, 
@@ -321,17 +401,6 @@ function isChampionsTeam(roleId) {
   return championsList.some(t => t.roleId === roleId);
 }
 
-function isCoach(member) {
-  if (member.permissions.has(PermissionsBitField.Flags.Administrator)) return true;
-  return db.ownerRoleIds.some(rId => member.roles.cache.has(rId));
-}
-
-function isStaffOrOwner(member) {
-  if (member.permissions.has(PermissionsBitField.Flags.Administrator)) return true;
-  if (member.roles.cache.has(STAFF_ROLE_ID) || member.roles.cache.has(OWNER_ROLE_ID) || member.roles.cache.has(STAFF_TEST_ROLE_ID)) return true;
-  return false;
-}
-
 function parseIntervalToMs(intervalStr) {
   const regex = /^(\d+)([mhd])$/i;
   const match = intervalStr.match(regex);
@@ -394,7 +463,7 @@ client.on('interactionCreate', async (interaction) => {
     const isOwnerOfTicket = (ticketInfo && ticketInfo.openerId === member.id) || 
                             interaction.channel.name.includes(member.user.username.toLowerCase().replace(/[^a-z0-9]/g, ''));
     
-    if (!isOwnerOfTicket && !isStaffOrOwner(member)) {
+    if (!isOwnerOfTicket && !isAnyStaff(member)) {
       return interaction.reply({
         content: '❌ Apenas a staff ou quem abriu o ticket pode fechá-lo.',
         ephemeral: true
@@ -437,8 +506,7 @@ client.on('interactionCreate', async (interaction) => {
           { id: guild.id, deny: [PermissionsBitField.Flags.ViewChannel] },
           { id: member.id, allow: [PermissionsBitField.Flags.ViewChannel, PermissionsBitField.Flags.SendMessages, PermissionsBitField.Flags.ReadMessageHistory, PermissionsBitField.Flags.AttachFiles] },
           { id: STAFF_TEST_ROLE_ID, allow: [PermissionsBitField.Flags.ViewChannel, PermissionsBitField.Flags.SendMessages, PermissionsBitField.Flags.ReadMessageHistory] },
-          { id: STAFF_ROLE_ID, allow: [PermissionsBitField.Flags.ViewChannel, PermissionsBitField.Flags.SendMessages, PermissionsBitField.Flags.ReadMessageHistory] },
-          { id: OWNER_ROLE_ID, allow: [PermissionsBitField.Flags.ViewChannel, PermissionsBitField.Flags.SendMessages, PermissionsBitField.Flags.ReadMessageHistory] }
+          { id: STAFF_ROLE_ID, allow: [PermissionsBitField.Flags.ViewChannel, PermissionsBitField.Flags.SendMessages, PermissionsBitField.Flags.ReadMessageHistory] }
         ]
       });
 
@@ -521,7 +589,7 @@ client.on('messageCreate', async (message) => {
     }
   }
 
-  if (db.bannedWords && db.bannedWords.length > 0 && message.member && !isStaffOrOwner(message.member)) {
+  if (db.bannedWords && db.bannedWords.length > 0 && message.member && !isAnyStaff(message.member)) {
     const contentLower = message.content.toLowerCase();
     const hasBannedWord = db.bannedWords.some(word => contentLower.includes(word.toLowerCase()));
     if (hasBannedWord) {
@@ -584,7 +652,7 @@ client.on('messageCreate', async (message) => {
   const member = message.member;
 
   if (cmdCheck === 'lockticket') {
-    if (!isStaffOrOwner(member)) return message.reply('❌ Apenas staff.');
+    if (!isAnyStaff(member)) return message.reply('❌ Apenas Staff pode usar este comando.');
     if (!message.channel.name.startsWith('ticket-')) return message.reply('⚠️ Este comando só pode ser usado dentro de um canal de ticket.');
     
     lockedTickets.add(message.channel.id);
@@ -592,7 +660,7 @@ client.on('messageCreate', async (message) => {
   }
 
   if (cmdCheck === 'unlockticket') {
-    if (!isStaffOrOwner(member)) return message.reply('❌ Apenas staff.');
+    if (!isAnyStaff(member)) return message.reply('❌ Apenas Staff pode usar este comando.');
     if (!message.channel.name.startsWith('ticket-')) return message.reply('⚠️ Este comando só pode ser usado dentro de um canal de ticket.');
     
     lockedTickets.delete(message.channel.id);
@@ -600,7 +668,7 @@ client.on('messageCreate', async (message) => {
   }
 
   if (cmdCheck === 'fecharticket') {
-    if (!isStaffOrOwner(member)) return message.reply('❌ Apenas staff pode usar este comando.');
+    if (!isAnyStaff(member)) return message.reply('❌ Apenas Staff pode usar este comando.');
     if (!message.channel.name.startsWith('ticket-')) {
       return message.reply('⚠️ Este comando só pode ser usado dentro de um canal de ticket.');
     }
@@ -619,54 +687,158 @@ client.on('messageCreate', async (message) => {
     return;
   }
 
-  if (cmdCheck === 'narrar') {
-    const targetNarrarChannel = '1553887041689751664';
-    const allowedNarrarRole = '1527044059976175738';
+  if (cmdCheck === 'warn') {
+    if (!isAnyStaff(member)) return message.reply('❌ Apenas Staff pode aplicar warns.');
+    const targetUser = message.mentions.users.first();
+    if (!targetUser) return message.reply('❌ Mencione o usuário. Ex: `%warn @usuario Motivo`');
 
-    if (message.channel.id !== targetNarrarChannel) {
-      const tempMsg = await message.reply(`⚠️ O comando \`%narrar\` só pode ser usado no canal <#${targetNarrarChannel}>!`);
-      setTimeout(() => {
-        message.delete().catch(() => {});
-        tempMsg.delete().catch(() => {});
-      }, 5000);
-      return;
+    const targetMember = await message.guild.members.fetch(targetUser.id).catch(() => null);
+    if (!targetMember) return message.reply('❌ Usuário não encontrado.');
+
+    const reason = argsCheck.slice(1).join(' ') || 'Não especificado';
+
+    const roleWarn1 = '1562209075968745523';
+    const roleWarn2 = '1562209264569688215';
+    const roleWarn3 = '1562209385822949478';
+
+    const hasWarn1 = targetMember.roles.cache.has(roleWarn1);
+    const hasWarn2 = targetMember.roles.cache.has(roleWarn2);
+    const hasWarn3 = targetMember.roles.cache.has(roleWarn3);
+
+    if (hasWarn3) return message.reply(`⚠️ O usuário ${targetUser} **já possui Warn 3**.`);
+
+    try {
+      if (hasWarn2) {
+        await targetMember.roles.remove(roleWarn2);
+        await targetMember.roles.add(roleWarn3);
+        await targetMember.timeout(7 * 24 * 60 * 60 * 1000, `Warn 3: ${reason}`);
+        return message.reply(`✅ ${targetUser} recebeu **Warn 3** e mute de **1 semana**.`);
+      } 
+      if (hasWarn1) {
+        await targetMember.roles.remove(roleWarn1);
+        await targetMember.roles.add(roleWarn2);
+        await targetMember.timeout(24 * 60 * 60 * 1000, `Warn 2: ${reason}`);
+        return message.reply(`✅ ${targetUser} recebeu **Warn 2** e mute de **1 dia**.`);
+      } 
+      await targetMember.roles.add(roleWarn1);
+      await targetMember.timeout(60 * 60 * 1000, `Warn 1: ${reason}`);
+      return message.reply(`✅ ${targetUser} recebeu **Warn 1** e mute de **1 hora**.`);
+    } catch (err) {
+      return message.reply('❌ Erro ao aplicar cargos ou mute (verifique as permissões do bot).');
+    }
+  }
+
+  if (cmdCheck === 'addpalavra') {
+    if (!isAnyStaff(member)) return message.reply('❌ Apenas Staff pode adicionar palavras proibidas.');
+    const word = argsCheck.join(' ').toLowerCase().trim();
+    if (!word) return message.reply('❌ Digite a palavra ou frase que deseja bloquear. Ex: `%addpalavra discord.gg/`');
+    if (db.bannedWords.includes(word)) return message.reply('⚠️ Essa palavra já está na lista de bloqueio.');
+
+    db.bannedWords.push(word);
+    saveDatabase();
+    return message.reply(`✅ A palavra/termo **\`${word}\`** foi adicionada ao filtro automático!`);
+  }
+
+  if (cmdCheck === 'removepalavra') {
+    if (!isAnyStaff(member)) return message.reply('❌ Apenas Staff pode remover palavras proibidas.');
+    const word = argsCheck.join(' ').toLowerCase().trim();
+    if (!word) return message.reply('❌ Digite a palavra que deseja remover do filtro. Ex: `%removepalavra discord.gg/`');
+    if (!db.bannedWords.includes(word)) return message.reply('❌ Essa palavra não está na lista.');
+
+    db.bannedWords = db.bannedWords.filter(w => w !== word);
+    saveDatabase();
+    return message.reply(`🗑️ A palavra/termo **\`${word}\`** foi removida do filtro!`);
+  }
+
+  if (cmdCheck === 'listapalavras') {
+    if (!isAnyStaff(member)) return message.reply('❌ Apenas Staff pode ver a lista de palavras proibidas.');
+    if (db.bannedWords.length === 0) return message.reply('📋 Nenhuma palavra bloqueada no momento.');
+    const lista = db.bannedWords.map((w, i) => `${i + 1}. \`${w}\``).join('\n');
+    const embed = new EmbedBuilder()
+      .setColor(0xFF4500)
+      .setTitle('🚫 Palavras Bloqueadas (Auto-Mod)')
+      .setDescription(lista);
+    return message.reply({ embeds: [embed] });
+  }
+
+  if (cmdCheck === 'agendar') {
+    if (!isAnyStaff(member)) return message.reply('❌ Apenas Staff pode agendar mensagens.');
+    const targetChannel = message.mentions.channels.first();
+    if (!targetChannel) return message.reply('❌ Mencione o canal. Ex: `%agendar #geral Olá mundo 0 30m`');
+
+    const cleanArgs = argsCheck.filter(arg => !arg.startsWith('<#'));
+    if (cleanArgs.length < 3) {
+      return message.reply('❌ Faltam dados! Uso correto: `%agendar #canal Sua Mensagem [TempoParaComeçar] [IntervaloRepetição]`');
     }
 
-    if (!member.roles.cache.has(allowedNarrarRole) && !member.permissions.has(PermissionsBitField.Flags.Administrator)) {
-      return message.reply('❌ Apenas quem possui o cargo de Narrador pode usar este comando.');
+    const intervalStr = cleanArgs.pop(); 
+    const initialDelayStr = cleanArgs.pop(); 
+    const msgContent = cleanArgs.join(' ');
+
+    if (!isAdmin(member) && (msgContent.includes('@everyone') || msgContent.includes('@here') || message.mentions.everyone)) {
+      return message.reply('⛔ **Acesso Negado!** Cargos de Staff não têm permissão para agendar mensagens contendo `@everyone` ou `@here`.');
     }
 
-    if (argsCheck.length < 3) {
-      return message.reply('❌ Formato incorreto! Uso: `%narrar :emoji1: :emoji2: NomeDaTransmissora`');
+    const initialDelayMs = parseIntervalToMs(initialDelayStr);
+    const intervalMs = parseIntervalToMs(intervalStr);
+
+    if (initialDelayMs === null || intervalMs === null) {
+      return message.reply('❌ Formato de tempo inválido! Use por exemplo `5m`, `2h` ou `0`.');
     }
 
-    const emoji1 = argsCheck[0];
-    const emoji2 = argsCheck[1];
-    const transmissora = argsCheck.slice(2).join(' ');
+    const scheduleId = Math.floor(1000 + Math.random() * 9000); 
 
-    const matchKey = [emoji1, emoji2].sort().join('_VS_');
+    const timerObj = setTimeout(() => {
+      targetChannel.send({
+        content: msgContent,
+        allowedMentions: isAdmin(member) ? undefined : { parse: ['users', 'roles'] }
+      }).catch(() => {});
 
-    if (narratedGames.some(g => g.matchKey === matchKey)) {
-      return message.reply('⚠️ Esse jogo já vai ser narrado!');
-    }
+      const intervalObj = setInterval(() => {
+        targetChannel.send({
+          content: msgContent,
+          allowedMentions: isAdmin(member) ? undefined : { parse: ['users', 'roles'] }
+        }).catch(() => {});
+      }, intervalMs);
 
-    const narrationId = Math.floor(1000 + Math.random() * 9000);
+      const index = activeSchedules.findIndex(s => s.id === scheduleId);
+      if (index !== -1) activeSchedules[index].intervalRef = intervalObj;
 
-    narratedGames.push({
-      id: narrationId,
-      matchKey,
-      emoji1,
-      emoji2,
-      transmissora,
-      narratorId: member.id
+    }, initialDelayMs);
+
+    activeSchedules.push({
+      id: scheduleId,
+      channelId: targetChannel.id,
+      content: msgContent,
+      timeoutRef: timerObj,
+      intervalRef: null
     });
 
-    const formattedMsg = 
-      `## ☕ | BroadCaster 🎥\n` +
-      `**Game: ( ${emoji1} ⚔️ ${emoji2} )**\n\n\n` +
-      `**BroadCaster:** __${transmissora}__`;
+    return message.reply(`✅ Mensagem agendada! **ID: #${scheduleId}**`);
+  }
 
-    return message.channel.send(formattedMsg);
+  if (cmdCheck === 'listagendados') {
+    if (!isAnyStaff(member)) return message.reply('❌ Apenas Staff pode listar agendamentos.');
+    if (activeSchedules.length === 0) return message.reply('📋 Não há mensagens agendadas.');
+    const lista = activeSchedules.map(s => `• **ID #${s.id}** -> Canal: <#${s.channelId}>`).join('\n');
+    const embed = new EmbedBuilder().setColor(0x0099FF).setTitle('📅 Mensagens Agendadas').setDescription(lista);
+    return message.reply({ embeds: [embed] });
+  }
+
+  if (cmdCheck === 'desagendar') {
+    if (!isAnyStaff(member)) return message.reply('❌ Apenas Staff pode cancelar agendamentos.');
+    const idArg = argsCheck[0];
+    if (!idArg) return message.reply('❌ Indique o ID. Use `%listagendados`.');
+    const cleanId = parseInt(idArg.replace('#', ''));
+    const index = activeSchedules.findIndex(s => s.id === cleanId);
+    if (index === -1) return message.reply(`❌ Agendamento #${cleanId} não encontrado.`);
+
+    const sched = activeSchedules[index];
+    clearTimeout(sched.timeoutRef);
+    if (sched.intervalRef) clearInterval(sched.intervalRef);
+    activeSchedules.splice(index, 1);
+
+    return message.reply(`🗑️ Agendamento **#${cleanId}** cancelado!`);
   }
 
   if (cmdCheck === 'entrosar') {
@@ -701,15 +873,70 @@ client.on('messageCreate', async (message) => {
     }
   }
 
-  const isAdminOrStaffCmd = [
-    'setcommandschannel', 'setmarketchannel', 'setfachannel', 'setscrimchannel', 'setlfping', 'setblacklistchannel', 
-    'black', 'unblack', 'warn', 'agendar', 'desagendar', 'listagendados', 'limparnarracoes',
+  // ================= COMANDO DE SCRIM (Com restrição e cooldown de 2 horas) =================
+  if (cmdCheck === 'scrim') {
+    if (!canUseScrim(member)) {
+      return message.reply('❌ Você não possui permissão para usar o comando `%scrim`. Apenas cargos autorizados podem organizar scrims.');
+    }
+
+    // Cooldown de 2 horas (Apenas para membros que não são Admin/Staff oficial, caso queira aplicar a todos, remova o if de isAnyStaff)
+    const now = Date.now();
+    const scrimCooldownTime = 2 * 60 * 60 * 1000; // 2 horas em milissegundos
+    
+    if (!isAnyStaff(member) && scrimCooldowns.has(member.id)) {
+      const expirationTime = scrimCooldowns.get(member.id) + scrimCooldownTime;
+      if (now < expirationTime) {
+        const timeLeftMs = expirationTime - now;
+        const hoursLeft = Math.floor(timeLeftMs / (1000 * 60 * 60));
+        const minutesLeft = Math.ceil((timeLeftMs % (1000 * 60 * 60)) / (1000 * 60));
+        return message.reply(`⏳ Calma aí! Você precisa esperar mais **${hoursLeft}h ${minutesLeft}m** para organizar outra Scrim.`);
+      }
+    }
+
+    const scrimDesc = argsCheck.join(' ');
+    if (!scrimDesc) return message.reply('❌ Digite a descrição da Scrim. Ex: `%scrim Procura-se line para X1 hoje às 20h`');
+
+    const scrimChannel = message.guild.channels.cache.get(db.scrimChannelId);
+    if (!scrimChannel) return message.reply('❌ Canal de Scrimmages não configurado! Use `%setscrimchannel #canal` para configurar.');
+
+    const lfPingRole = db.lfPingRoleId 
+      ? message.guild.roles.cache.get(db.lfPingRoleId)
+      : message.guild.roles.cache.find(r => r.name.toLowerCase().includes('lf ping'));
+
+    const pingContent = lfPingRole ? `${lfPingRole}` : `<@&1561032921878634598>`;
+
+    const embedScrim = new EmbedBuilder()
+      .setColor(0xF1C40F)
+      .setTitle('Scrim')
+      .setDescription(`<@${message.member.id}>\n\n**Description**\n${scrimDesc}`)
+      .setThumbnail(message.author.displayAvatarURL({ dynamic: true, size: 256 }));
+
+    try {
+      const sentMsg = await scrimChannel.send({ 
+        content: pingContent, 
+        embeds: [embedScrim] 
+      });
+      await sentMsg.react('✅').catch(() => {});
+      
+      // Salva o momento em que o usuário usou o comando
+      scrimCooldowns.set(member.id, now);
+
+      return message.reply('✅ Anúncio de Scrim enviado com sucesso!');
+    } catch (err) {
+      return message.reply('❌ Ocorreu um erro ao enviar a mensagem no canal de Scrimmages.');
+    }
+  }
+
+  const isStaffCmd = [
+    'setcommandschannel', 'setmarketchannel', 'setfachannel', 'setscrimchannel', 'setlfping', 'setassistantcargo', 'setblacklistchannel', 
+    'black', 'unblack', 'warn', 'agendar', 'desagendar', 'listagendados',
     'addpalavra', 'removepalavra', 'listapalavras', 'eliminado', 'deseliminar', 'tutorial', 'ticket', 'verificar',
-    'setlevelcargo', 'removelevelcargo', 'listalevels', 'modolevel', 'setxpboost', 'removexpboost', 'setlevel', 'setxp', 'resetarxp', 'resetlevels',
-    'lockticket', 'unlockticket', 'fecharticket'
+    'setlevelcargo', 'removelevelcargo', 'listalevels', 'modolevel', 'setxpboost', 'removexpboost', 'setlevel', 'setxp', 'importarlevels', 'resetarxp', 'resetlevels',
+    'lockticket', 'unlockticket', 'fecharticket', 'abrirjanela', 'fecharjanela', 'setrosterlimit', 'setownercargos', 'addteam', 'addteams', 'removeteam',
+    'addscrimrole', 'removescrimrole', 'listascrimroles'
   ].includes(cmdCheck);
 
-  if (db.commandsChannelId && message.channel.id !== db.commandsChannelId && !isAdminOrStaffCmd && !isStaffOrOwner(member)) {
+  if (db.commandsChannelId && message.channel.id !== db.commandsChannelId && !isStaffCmd && !isAnyStaff(member)) {
     const targetChannel = message.guild.channels.cache.get(db.commandsChannelId);
     const channelMention = targetChannel ? `${targetChannel}` : 'no canal correto';
 
@@ -737,37 +964,6 @@ client.on('messageCreate', async (message) => {
 
     await faChannel.send({ embeds: [embed] });
     return message.reply('✅ Seu anúncio de Free Agent foi enviado com sucesso!');
-  }
-
-  if (cmdCheck === 'scrim') {
-    const scrimDesc = argsCheck.join(' ');
-    if (!scrimDesc) return message.reply('❌ Digite a descrição da Scrim. Ex: `%scrim Procura-se line para X1 hoje às 20h`');
-
-    const scrimChannel = message.guild.channels.cache.get(db.scrimChannelId);
-    if (!scrimChannel) return message.reply('❌ Canal de Scrimmages não configurado! Use `%setscrimchannel #canal` para configurar.');
-
-    const lfPingRole = db.lfPingRoleId 
-      ? message.guild.roles.cache.get(db.lfPingRoleId)
-      : message.guild.roles.cache.find(r => r.name.toLowerCase().includes('lf ping'));
-
-    const pingContent = lfPingRole ? `${lfPingRole}` : '@LF Ping';
-
-    const embedScrim = new EmbedBuilder()
-      .setColor(0xF1C40F)
-      .setTitle('Scrim')
-      .setDescription(`<@${message.member.id}>\n\n**Description**\n${scrimDesc}`)
-      .setThumbnail(message.author.displayAvatarURL({ dynamic: true, size: 256 }));
-
-    try {
-      const sentMsg = await scrimChannel.send({ 
-        content: pingContent, 
-        embeds: [embedScrim] 
-      });
-      await sentMsg.react('✅').catch(() => {});
-      return message.reply('✅ Anúncio de Scrim enviado com sucesso!');
-    } catch (err) {
-      return message.reply('❌ Ocorreu um erro ao enviar a mensagem no canal de Scrimmages.');
-    }
   }
 
   if (cmdCheck === 'rank' || cmdCheck === 'level') {
@@ -826,40 +1022,98 @@ client.on('messageCreate', async (message) => {
     return message.reply({ embeds: [embedTop] });
   }
 
-  if (cmdCheck === 'listanarracoes') {
-    if (narratedGames.length === 0) {
-      return message.reply('📋 Não há jogos registados para narração no momento.');
-    }
-
-    const lista = narratedGames.map(g => 
-      `• **ID #${g.id}** -> ${g.emoji1} ⚔️ ${g.emoji2} | **${g.transmissora}** (<@${g.narratorId}>)`
-    ).join('\n');
-
-    const embed = new EmbedBuilder()
-      .setColor(0x0099FF)
-      .setTitle('🎙️ Jogos Agendados para Narração')
-      .setDescription(lista);
-
-    return message.reply({ embeds: [embed] });
-  }
-
   const args = message.content.slice(1).trim().split(/ +/);
   const command = args.shift().toLowerCase();
   const guild = message.guild;
   const serverLogoUrl = guild.iconURL({ dynamic: true, size: 256 }) || TICKET_THUMBNAIL;
 
-  const adminCommandsList = [
-    'abrirjanela', 'fecharjanela', 'setmarketchannel', 'setfachannel', 'setscrimchannel', 'setlfping',
+  const fullStaffCommandsList = [
+    'abrirjanela', 'fecharjanela', 'setmarketchannel', 'setfachannel', 'setscrimchannel', 'setlfping', 'setassistantcargo',
     'setblacklistchannel', 'setcommandschannel', 'setrosterlimit', 
     'setownercargos', 'addteam', 'addteams', 'removeteam', 
-    'black', 'unblack', 'warn', 'agendar', 'desagendar', 'listagendados', 'limparnarracoes',
-    'addpalavra', 'removepalavra', 'listapalavras', 'eliminado', 'deseliminar', 'tutorial', 'ticket', 'verificar',
-    'setlevelcargo', 'removelevelcargo', 'listalevels', 'modolevel', 'setxpboost', 'removexpboost', 'setlevel', 'setxp', 'resetarxp', 'resetlevels'
+    'black', 'unblack', 
+    'eliminado', 'deseliminar', 'tutorial', 'ticket', 'verificar',
+    'setlevelcargo', 'removelevelcargo', 'listalevels', 'modolevel', 'setxpboost', 'removexpboost', 'setlevel', 'setxp', 'importarlevels', 'resetarxp', 'resetlevels',
+    'addscrimrole', 'removescrimrole', 'listascrimroles'
   ];
 
-  if (adminCommandsList.includes(command)) {
-    if (!isStaffOrOwner(member)) {
-      return message.reply('❌ Apenas Administradores, Staffs ou Donos podem usar este comando.');
+  if (fullStaffCommandsList.includes(command)) {
+    if (!isFullStaff(member)) {
+      return message.reply('❌ Apenas a **Staff Oficial** pode usar este comando.');
+    }
+
+    if (command === 'addscrimrole') {
+      const role = message.mentions.roles.first();
+      if (!role) return message.reply('❌ Mencione o cargo que deseja autorizar. Ex: `%addscrimrole @Cargo`');
+
+      if (db.scrimAllowedRoles.includes(role.id)) {
+        return message.reply('⚠️ Este cargo já está autorizado a organizar scrims.');
+      }
+
+      db.scrimAllowedRoles.push(role.id);
+      saveDatabase();
+      return message.reply(`✅ O cargo ${role} foi adicionado à lista de cargos autorizados para usar o comando \`%scrim\`!`);
+    }
+
+    if (command === 'removescrimrole') {
+      const role = message.mentions.roles.first();
+      if (!role) return message.reply('❌ Mencione o cargo que deseja remover. Ex: `%removescrimrole @Cargo`');
+
+      const index = db.scrimAllowedRoles.indexOf(role.id);
+      if (index === -1) {
+        return message.reply('❌ Este cargo não está na lista de cargos autorizados para scrims.');
+      }
+
+      db.scrimAllowedRoles.splice(index, 1);
+      saveDatabase();
+      return message.reply(`🗑️ O cargo ${role} foi removido da lista de permissões do comando \`%scrim\`!`);
+    }
+
+    if (command === 'listascrimroles') {
+      if (db.scrimAllowedRoles.length === 0) {
+        return message.reply('📋 Nenhum cargo configurado para usar o comando `%scrim`.');
+      }
+
+      const rolesList = db.scrimAllowedRoles.map(rId => `• <@&${rId}>`).join('\n');
+      const embedScrimRoles = new EmbedBuilder()
+        .setColor(0xF1C40F)
+        .setTitle('🛡️ Cargos Autorizados para Organizar Scrims')
+        .setDescription(rolesList);
+
+      return message.reply({ embeds: [embedScrimRoles] });
+    }
+
+    if (command === 'importarlevels') {
+      const rawText = args.join(' ');
+      if (!rawText) {
+        return message.reply('❌ Uso correto: `%importarlevels @user1 <nível> <xp> | @user2 <nível> <xp>`');
+      }
+
+      const entries = rawText.split('|');
+      let count = 0;
+
+      for (const entry of entries) {
+        const parts = entry.trim().split(/ +/);
+        if (parts.length < 2) continue;
+
+        const idMatch = parts[0].match(/\d{17,20}/);
+        const lvl = parseInt(parts[1]);
+        const xpVal = parts[2] ? parseInt(parts[2]) : 0;
+
+        if (idMatch && !isNaN(lvl) && lvl >= 0) {
+          const uId = idMatch[0];
+          db.userLevels[uId] = { level: lvl, xp: isNaN(xpVal) ? 0 : xpVal };
+          const targetMem = await guild.members.fetch(uId).catch(() => null);
+          if (targetMem) {
+            await syncMemberLevelRoles(targetMem, lvl);
+          }
+          count++;
+        }
+      }
+
+      if (count === 0) return message.reply('❌ Nenhum dado válido encontrado para importar.');
+      saveDatabase();
+      return message.reply(`✅ **${count}** usuário(s) tiveram seus níveis e XP importados/salvos com sucesso!`);
     }
 
     if (command === 'resetarxp' || command === 'resetlevels') {
@@ -962,7 +1216,8 @@ client.on('messageCreate', async (message) => {
         return message.reply('❌ Uso correto: `%setlevel @usuario <nível>`');
       }
 
-      db.userLevels[targetUser.id] = { xp: 0, level: newLevel };
+      const currentXp = db.userLevels[targetUser.id] ? db.userLevels[targetUser.id].xp : 0;
+      db.userLevels[targetUser.id] = { xp: currentXp, level: newLevel };
       saveDatabase();
 
       const targetMember = await guild.members.fetch(targetUser.id).catch(() => null);
@@ -1070,65 +1325,16 @@ client.on('messageCreate', async (message) => {
       return message.reply(`✅ O time ${role} foi removido da lista de eliminados e o cargo Cup-Tied dos seus jogadores atuais foi removido.`);
     }
 
-    if (command === 'addpalavra') {
-      const word = args.join(' ').toLowerCase().trim();
-      if (!word) return message.reply('❌ Digite a palavra ou frase que deseja bloquear. Ex: `%addpalavra discord.gg/`');
-      if (db.bannedWords.includes(word)) return message.reply('⚠️ Essa palavra já está na lista de bloqueio.');
-
-      db.bannedWords.push(word);
-      saveDatabase();
-      return message.reply(`✅ A palavra/termo **\`${word}\`** foi adicionada ao filtro automático!`);
-    }
-
-    if (command === 'removepalavra') {
-      const word = args.join(' ').toLowerCase().trim();
-      if (!word) return message.reply('❌ Digite a palavra que deseja remover do filtro. Ex: `%removepalavra discord.gg/`');
-      if (!db.bannedWords.includes(word)) return message.reply('❌ Essa palavra não está na lista.');
-
-      db.bannedWords = db.bannedWords.filter(w => w !== word);
-      saveDatabase();
-      return message.reply(`🗑️ A palavra/termo **\`${word}\`** foi removida do filtro!`);
-    }
-
-    if (command === 'listapalavras') {
-      if (db.bannedWords.length === 0) return message.reply('📋 Nenhuma palavra bloqueada no momento.');
-      const lista = db.bannedWords.map((w, i) => `${i + 1}. \`${w}\``).join('\n');
-      const embed = new EmbedBuilder()
-        .setColor(0xFF4500)
-        .setTitle('🚫 Palavras Bloqueadas (Auto-Mod)')
-        .setDescription(lista);
-      return message.reply({ embeds: [embed] });
-    }
-
-    if (command === 'limparnarracoes') {
-      const idArg = args[0];
-      if (!idArg) return message.reply('❌ Indique o ID da narração ou digite `tudo`. Ex: `%limparnarracoes #1234` ou `%limparnarracoes tudo`. Use `%listanarracoes` para ver os IDs.');
-
-      if (idArg.toLowerCase() === 'tudo' || idArg.toLowerCase() === 'all') {
-        narratedGames.length = 0;
-        return message.reply('🗑️ Todas as narrações foram removidas da lista!');
-      }
-
-      const cleanId = parseInt(idArg.replace('#', ''));
-      const index = narratedGames.findIndex(g => g.id === cleanId);
-      if (index === -1) return message.reply(`❌ Narração #${cleanId} não encontrada.`);
-
-      narratedGames.splice(index, 1);
-      return message.reply(`🗑️ Narração **#${cleanId}** removida com sucesso!`);
-    }
-
     if (command === 'tutorial') {
       const embedTutorial = new EmbedBuilder()
         .setColor(0x00AE86)
         .setTitle('📚 Tutorial Completo - Federação Café Bot')
-        .setDescription('Aqui está a lista de todos os comandos e funções do bot organizadas para a administração e gestão da liga:')
+        .setDescription('Aqui está a lista de todos os comandos e funções do bot organizadas por nível de permissão:')
         .addFields(
-          { name: '⚙️ Comandos de Configuração e Gestão', value: '• `%setcommandschannel #canal`\n• `%setmarketchannel #canal`\n• `%setfachannel #canal`\n• `%setscrimchannel #canal` / `%setlfping @Cargo`\n• `%setblacklistchannel #canal`\n• `%abrirjanela` / `%fecharjanela`\n• `%setrosterlimit <número>`\n• `%ticket` / `%verificar` / `%fecharticket <motivo>`' },
-          { name: '🏆 Sistema de Levels e Multiplicadores', value: '• `%rank` / `%top` (Membros)\n• `%setlevelcargo <nível> @Cargo` / `%removelevelcargo <nível>`\n• `%setxpboost @Cargo <mult>` / `%removexpboost @Cargo`\n• `%modolevel <acumular|substituir>` / `%listalevels`\n• `%setlevel @user <nível>` / `%setxp @user <xp>`\n• `%resetarxp confirmar`' },
-          { name: '🛡️ Moderação, Punições, Filtro e Cup-Tied', value: '• `%warn @usuario <motivo>`\n• `%black @usuario <motivo> <tempo> <robux> <pix>`\n• `%unblack @usuario C <motivo>`\n• `%addpalavra` / `%removepalavra` / `%listapalavras`\n• `%eliminado @Time` / `%deseliminar @Time`' },
-          { name: '👔 Gestão de Assistentes (Club Owners)', value: '• `%setassistent @jogador` - Atribui cargo de assistente a um membro do mesmo time.\n• `%removeassistent @jogador` - Remove o cargo de assistente.' },
-          { name: '📅 Agendamento e Times', value: '• `%agendar` / `%listagendados` / `%desagendar`\n• `%teams` / `%roster` / `%addteam` / `%addteams` / `%removeteam`' },
-          { name: '🔄 Mercado, Free Agency e Scrims', value: '• `%sign` / `%release` / `%demand` / `%freeagency`\n• `%scrim <descrição>`\n• `%narrar` / `%listanarracoes` / `%limparnarracoes` / `%entrosar`' }
+          { name: '🔰 Staff em Teste & Staff Oficial', value: '• `%warn @usuario <motivo>`\n• `%addpalavra` / `%removepalavra` / `%listapalavras`\n• `%agendar` / `%listagendados` / `%desagendar` *(sem everyone/here)*\n• `%fecharticket <motivo>` / `%lockticket` / `%unlockticket`' },
+          { name: '⚙️ Exclusivo Staff Oficial (Configurações & Punições)', value: '• `%black @usuario <motivo> <tempo> <robux> <pix>`\n• `%unblack @usuario C <motivo>`\n• `%eliminado @Time` / `%deseliminar @Time`\n• `%addscrimrole @Cargo` / `%removescrimrole @Cargo` / `%listascrimroles`\n• `%setcommandschannel` / `%setmarketchannel` / `%setfachannel` / `%setscrimchannel` / `%setlfping` / `%setblacklistchannel`\n• `%setownercargos` / `%setassistantcargo` / `%setrosterlimit`\n• `%abrirjanela` / `%fecharjanela` / `%ticket` / `%verificar`\n• `%teams` / `%roster` / `%addteam` / `%addteams` / `%removeteam`' },
+          { name: '🏆 Sistema de Levels e Multiplicadores', value: '• `%rank` / `%top` (Comunidade)\n• `%setlevelcargo <nível> @Cargo` / `%removelevelcargo <nível>`\n• `%setxpboost @Cargo <mult>` / `%removexpboost @Cargo`\n• `%modolevel <acumular|substituir>` / `%listalevels`\n• `%setlevel @user <nível>` / `%setxp @user <xp>`\n• `%importarlevels @user1 <nível> <xp> | @user2 <nível> <xp>`\n• `%resetarxp confirmar`' },
+          { name: '👔 Club Owners & Comunidade', value: '• `%setassistent @jogador` / `%removeassistent @jogador`\n• `%sign` / `%release` / `%demand` / `%freeagency`\n• `%scrim <descrição>` *(com cooldown de 2 horas)*\n• `%entrosar`' }
         )
         .setFooter({ text: 'Federação Café - Todos os direitos reservados.' });
 
@@ -1185,6 +1391,14 @@ client.on('messageCreate', async (message) => {
       db.lfPingRoleId = role.id;
       saveDatabase();
       return message.reply(`✅ Cargo de LF Ping definido para: ${role}`);
+    }
+
+    if (command === 'setassistantcargo') {
+      const role = message.mentions.roles.first();
+      if (!role) return message.reply('❌ Mencione o cargo de Assistant Owner. Ex: `%setassistantcargo @Assistant Owner`');
+      db.assistantRoleId = role.id;
+      saveDatabase();
+      return message.reply(`✅ Cargo de Assistant Owner definido para: ${role}`);
     }
 
     if (command === 'setblacklistchannel') {
@@ -1332,113 +1546,6 @@ client.on('messageCreate', async (message) => {
       }
     }
 
-    if (command === 'warn') {
-      const targetUser = message.mentions.users.first();
-      if (!targetUser) return message.reply('❌ Mencione o usuário. Ex: `%warn @usuario Motivo`');
-
-      const targetMember = await guild.members.fetch(targetUser.id).catch(() => null);
-      if (!targetMember) return message.reply('❌ Usuário não encontrado.');
-
-      const reason = args.slice(1).join(' ') || 'Não especificado';
-
-      const roleWarn1 = '1562209075968745523';
-      const roleWarn2 = '1562209264569688215';
-      const roleWarn3 = '1562209385822949478';
-
-      const hasWarn1 = targetMember.roles.cache.has(roleWarn1);
-      const hasWarn2 = targetMember.roles.cache.has(roleWarn2);
-      const hasWarn3 = targetMember.roles.cache.has(roleWarn3);
-
-      if (hasWarn3) return message.reply(`⚠️ O usuário ${targetUser} **já possui Warn 3**.`);
-
-      try {
-        if (hasWarn2) {
-          await targetMember.roles.remove(roleWarn2);
-          await targetMember.roles.add(roleWarn3);
-          await targetMember.timeout(7 * 24 * 60 * 60 * 1000, `Warn 3: ${reason}`);
-          return message.reply(`✅ ${targetUser} recebeu **Warn 3** e mute de **1 semana**.`);
-        } 
-        if (hasWarn1) {
-          await targetMember.roles.remove(roleWarn1);
-          await targetMember.roles.add(roleWarn2);
-          await targetMember.timeout(24 * 60 * 60 * 1000, `Warn 2: ${reason}`);
-          return message.reply(`✅ ${targetUser} recebeu **Warn 2** e mute de **1 dia**.`);
-        } 
-        await targetMember.roles.add(roleWarn1);
-        await targetMember.timeout(60 * 60 * 1000, `Warn 1: ${reason}`);
-        return message.reply(`✅ ${targetUser} recebeu **Warn 1** e mute de **1 hora**.`);
-      } catch (err) {
-        return message.reply('❌ Erro ao aplicar cargos ou mute (verifique as permissões do bot).');
-      }
-    }
-
-    if (command === 'agendar') {
-      const targetChannel = message.mentions.channels.first();
-      if (!targetChannel) return message.reply('❌ Mencione o canal. Ex: `%agendar #geral Olá mundo 0 30m`');
-
-      const cleanArgs = args.filter(arg => !arg.startsWith('<#'));
-      if (cleanArgs.length < 3) {
-        return message.reply('❌ Faltam dados! Uso correto: `%agendar #canal Sua Mensagem [TempoParaComeçar] [IntervaloRepetição]`');
-      }
-
-      const intervalStr = cleanArgs.pop(); 
-      const initialDelayStr = cleanArgs.pop(); 
-      const msgContent = cleanArgs.join(' ');
-
-      const initialDelayMs = parseIntervalToMs(initialDelayStr);
-      const intervalMs = parseIntervalToMs(intervalStr);
-
-      if (initialDelayMs === null || intervalMs === null) {
-        return message.reply('❌ Formato de tempo inválido! Use por exemplo `5m`, `2h` ou `0`.');
-      }
-
-      const scheduleId = Math.floor(1000 + Math.random() * 9000); 
-
-      const timerObj = setTimeout(() => {
-        targetChannel.send(msgContent).catch(() => {});
-
-        const intervalObj = setInterval(() => {
-          targetChannel.send(msgContent).catch(() => {});
-        }, intervalMs);
-
-        const index = activeSchedules.findIndex(s => s.id === scheduleId);
-        if (index !== -1) activeSchedules[index].intervalRef = intervalObj;
-
-      }, initialDelayMs);
-
-      activeSchedules.push({
-        id: scheduleId,
-        channelId: targetChannel.id,
-        content: msgContent,
-        timeoutRef: timerObj,
-        intervalRef: null
-      });
-
-      return message.reply(`✅ Mensagem agendada! **ID: #${scheduleId}**`);
-    }
-
-    if (command === 'listagendados') {
-      if (activeSchedules.length === 0) return message.reply('📋 Não há mensagens agendadas.');
-      const lista = activeSchedules.map(s => `• **ID #${s.id}** -> Canal: <#${s.channelId}>`).join('\n');
-      const embed = new EmbedBuilder().setColor(0x0099FF).setTitle('📅 Mensagens Agendadas').setDescription(lista);
-      return message.reply({ embeds: [embed] });
-    }
-
-    if (command === 'desagendar') {
-      const idArg = args[0];
-      if (!idArg) return message.reply('❌ Indique o ID. Use `%listagendados`.');
-      const cleanId = parseInt(idArg.replace('#', ''));
-      const index = activeSchedules.findIndex(s => s.id === cleanId);
-      if (index === -1) return message.reply(`❌ Agendamento #${cleanId} não encontrado.`);
-
-      const sched = activeSchedules[index];
-      clearTimeout(sched.timeoutRef);
-      if (sched.intervalRef) clearInterval(sched.intervalRef);
-      activeSchedules.splice(index, 1);
-
-      return message.reply(`🗑️ Agendamento **#${cleanId}** cancelado!`);
-    }
-
     if (command === 'setrosterlimit') {
       const limit = parseInt(args[0]);
       if (isNaN(limit)) return message.reply('❌ Digite um número válido.');
@@ -1515,7 +1622,8 @@ client.on('messageCreate', async (message) => {
     }
 
     try {
-      await targetMember.roles.add(ASSISTANT_ROLE_ID);
+      const assistRole = db.assistantRoleId || DEFAULT_ASSISTANT_ROLE_ID;
+      await targetMember.roles.add(assistRole);
       return message.reply(`✅ <@${targetUser.id}> foi definido como o assistente oficial do seu time!`);
     } catch (err) {
       return message.reply('❌ Erro ao adicionar o cargo. Verifique se o cargo do bot está acima do cargo de assistente na hierarquia do Discord.');
@@ -1540,7 +1648,8 @@ client.on('messageCreate', async (message) => {
     }
 
     try {
-      await targetMember.roles.remove(ASSISTANT_ROLE_ID);
+      const assistRole = db.assistantRoleId || DEFAULT_ASSISTANT_ROLE_ID;
+      await targetMember.roles.remove(assistRole);
       return message.reply(`🗑️ O cargo de assistente foi removido de <@${targetUser.id}>.`);
     } catch (err) {
       return message.reply('❌ Erro ao remover o cargo.');
