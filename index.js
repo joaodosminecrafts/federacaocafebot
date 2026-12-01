@@ -101,6 +101,8 @@ let db = {
   marketOpen: true,
   marketChannelId: '', 
   faChannelId: '', 
+  scrimChannelId: '', 
+  lfPingRoleId: '',
   blacklistChannelId: '', 
   commandsChannelId: '', 
   rosterLimit: 20,
@@ -528,7 +530,7 @@ client.on('messageCreate', async (message) => {
     }
   }
 
-  if (!message.content.startsWith('%') && !message.content.startsWith('!') && message.member) {
+  if (!message.content.startsWith('%') && message.member) {
     const now = Date.now();
     const lastXpTime = xpCooldowns.get(message.author.id) || 0;
     
@@ -564,7 +566,10 @@ client.on('messageCreate', async (message) => {
           if (newRoleId) {
             levelUpMsg += `\n🏆 Você desbloqueou o cargo <@&${newRoleId}>!`;
           }
-          message.channel.send(levelUpMsg).catch(() => {});
+          message.channel.send({
+            content: levelUpMsg,
+            allowedMentions: { users: [message.author.id], roles: [] }
+          }).catch(() => {});
         } else {
           await syncMemberLevelRoles(message.member, userData.level);
         }
@@ -572,10 +577,7 @@ client.on('messageCreate', async (message) => {
     }
   }
 
-  const isCmdPercent = message.content.startsWith('%');
-  const isCmdExclamation = message.content.startsWith('!');
-
-  if (!isCmdPercent && !isCmdExclamation) return;
+  if (!message.content.startsWith('%')) return;
 
   const argsCheck = message.content.slice(1).trim().split(/ +/);
   const cmdCheck = argsCheck.shift().toLowerCase();
@@ -700,7 +702,7 @@ client.on('messageCreate', async (message) => {
   }
 
   const isAdminOrStaffCmd = [
-    'setcommandschannel', 'setmarketchannel', 'setfachannel', 'setblacklistchannel', 
+    'setcommandschannel', 'setmarketchannel', 'setfachannel', 'setscrimchannel', 'setlfping', 'setblacklistchannel', 
     'black', 'unblack', 'warn', 'agendar', 'desagendar', 'listagendados', 'limparnarracoes',
     'addpalavra', 'removepalavra', 'listapalavras', 'eliminado', 'deseliminar', 'tutorial', 'ticket', 'verificar',
     'setlevelcargo', 'removelevelcargo', 'listalevels', 'modolevel', 'setxpboost', 'removexpboost', 'setlevel', 'setxp', 'resetarxp', 'resetlevels',
@@ -717,6 +719,55 @@ client.on('messageCreate', async (message) => {
       tempMsg.delete().catch(() => {});
     }, 5000);
     return;
+  }
+
+  if (cmdCheck === 'freeagency' || cmdCheck === 'fa') {
+    const marketMsg = argsCheck.join(' ');
+    if (!marketMsg) return message.reply('❌ Digite a sua mensagem. Ex: `%freeagency Procuro time de atacante`');
+
+    const faChannel = message.guild.channels.cache.get(db.faChannelId);
+    if (!faChannel) return message.reply('❌ Canal de Free Agency não configurado!');
+
+    const embed = new EmbedBuilder()
+      .setColor(0xFFD700)
+      .setTitle('🏆 Free Agency')
+      .setDescription(`<@${message.member.id}>\n${message.author.username}\n(${message.author.id})\n\n${marketMsg}`)
+      .setThumbnail(message.author.displayAvatarURL({ dynamic: true, size: 256 }))
+      .setTimestamp();
+
+    await faChannel.send({ embeds: [embed] });
+    return message.reply('✅ Seu anúncio de Free Agent foi enviado com sucesso!');
+  }
+
+  if (cmdCheck === 'scrim') {
+    const scrimDesc = argsCheck.join(' ');
+    if (!scrimDesc) return message.reply('❌ Digite a descrição da Scrim. Ex: `%scrim Procura-se line para X1 hoje às 20h`');
+
+    const scrimChannel = message.guild.channels.cache.get(db.scrimChannelId);
+    if (!scrimChannel) return message.reply('❌ Canal de Scrimmages não configurado! Use `%setscrimchannel #canal` para configurar.');
+
+    const lfPingRole = db.lfPingRoleId 
+      ? message.guild.roles.cache.get(db.lfPingRoleId)
+      : message.guild.roles.cache.find(r => r.name.toLowerCase().includes('lf ping'));
+
+    const pingContent = lfPingRole ? `${lfPingRole}` : '@LF Ping';
+
+    const embedScrim = new EmbedBuilder()
+      .setColor(0xF1C40F)
+      .setTitle('Scrim')
+      .setDescription(`<@${message.member.id}>\n\n**Description**\n${scrimDesc}`)
+      .setThumbnail(message.author.displayAvatarURL({ dynamic: true, size: 256 }));
+
+    try {
+      const sentMsg = await scrimChannel.send({ 
+        content: pingContent, 
+        embeds: [embedScrim] 
+      });
+      await sentMsg.react('✅').catch(() => {});
+      return message.reply('✅ Anúncio de Scrim enviado com sucesso!');
+    } catch (err) {
+      return message.reply('❌ Ocorreu um erro ao enviar a mensagem no canal de Scrimmages.');
+    }
   }
 
   if (cmdCheck === 'rank' || cmdCheck === 'level') {
@@ -792,36 +843,13 @@ client.on('messageCreate', async (message) => {
     return message.reply({ embeds: [embed] });
   }
 
-  if (isCmdExclamation) {
-    const argsFA = message.content.slice(1).trim().split(/ +/);
-    const commandFA = argsFA.shift().toLowerCase();
-
-    if (commandFA === 'freeagency' || commandFA === 'fa') {
-      const marketMsg = argsFA.join(' ');
-      if (!marketMsg) return message.reply('❌ Digite a sua mensagem. Ex: `!freeagency Procuro time de atacante`');
-
-      const faChannel = message.guild.channels.cache.get(db.faChannelId);
-      if (!faChannel) return message.reply('❌ Canal de Free Agency não configurado!');
-
-      const embed = new EmbedBuilder()
-        .setColor(0xFFD700)
-        .setTitle('🏆 Free Agency')
-        .setDescription(`<@${message.member.id}>\n${message.author.username}\n(${message.author.id})\n\n${marketMsg}`)
-        .setThumbnail(message.author.displayAvatarURL({ dynamic: true, size: 256 }))
-        .setTimestamp();
-
-      await faChannel.send({ embeds: [embed] });
-      return message.reply('✅ Seu anúncio de Free Agent foi enviado com sucesso!');
-    }
-  }
-
   const args = message.content.slice(1).trim().split(/ +/);
   const command = args.shift().toLowerCase();
   const guild = message.guild;
   const serverLogoUrl = guild.iconURL({ dynamic: true, size: 256 }) || TICKET_THUMBNAIL;
 
   const adminCommandsList = [
-    'abrirjanela', 'fecharjanela', 'setmarketchannel', 'setfachannel', 
+    'abrirjanela', 'fecharjanela', 'setmarketchannel', 'setfachannel', 'setscrimchannel', 'setlfping',
     'setblacklistchannel', 'setcommandschannel', 'setrosterlimit', 
     'setownercargos', 'addteam', 'addteams', 'removeteam', 
     'black', 'unblack', 'warn', 'agendar', 'desagendar', 'listagendados', 'limparnarracoes',
@@ -1095,12 +1123,12 @@ client.on('messageCreate', async (message) => {
         .setTitle('📚 Tutorial Completo - Federação Café Bot')
         .setDescription('Aqui está a lista de todos os comandos e funções do bot organizadas para a administração e gestão da liga:')
         .addFields(
-          { name: '⚙️ Comandos de Configuração e Gestão', value: '• `%setcommandschannel #canal`\n• `%setmarketchannel #canal`\n• `%setfachannel #canal`\n• `%setblacklistchannel #canal`\n• `%abrirjanela` / `%fecharjanela`\n• `%setrosterlimit <número>`\n• `%ticket` / `%verificar` / `%fecharticket <motivo>`' },
+          { name: '⚙️ Comandos de Configuração e Gestão', value: '• `%setcommandschannel #canal`\n• `%setmarketchannel #canal`\n• `%setfachannel #canal`\n• `%setscrimchannel #canal` / `%setlfping @Cargo`\n• `%setblacklistchannel #canal`\n• `%abrirjanela` / `%fecharjanela`\n• `%setrosterlimit <número>`\n• `%ticket` / `%verificar` / `%fecharticket <motivo>`' },
           { name: '🏆 Sistema de Levels e Multiplicadores', value: '• `%rank` / `%top` (Membros)\n• `%setlevelcargo <nível> @Cargo` / `%removelevelcargo <nível>`\n• `%setxpboost @Cargo <mult>` / `%removexpboost @Cargo`\n• `%modolevel <acumular|substituir>` / `%listalevels`\n• `%setlevel @user <nível>` / `%setxp @user <xp>`\n• `%resetarxp confirmar`' },
           { name: '🛡️ Moderação, Punições, Filtro e Cup-Tied', value: '• `%warn @usuario <motivo>`\n• `%black @usuario <motivo> <tempo> <robux> <pix>`\n• `%unblack @usuario C <motivo>`\n• `%addpalavra` / `%removepalavra` / `%listapalavras`\n• `%eliminado @Time` / `%deseliminar @Time`' },
           { name: '👔 Gestão de Assistentes (Club Owners)', value: '• `%setassistent @jogador` - Atribui cargo de assistente a um membro do mesmo time.\n• `%removeassistent @jogador` - Remove o cargo de assistente.' },
           { name: '📅 Agendamento e Times', value: '• `%agendar` / `%listagendados` / `%desagendar`\n• `%teams` / `%roster` / `%addteam` / `%addteams` / `%removeteam`' },
-          { name: '🔄 Mercado e Transmissões', value: '• `%sign` / `%release` / `%demand` / `!freeagency`\n• `%narrar` / `%listanarracoes` / `%limparnarracoes` / `%entrosar`' }
+          { name: '🔄 Mercado, Free Agency e Scrims', value: '• `%sign` / `%release` / `%demand` / `%freeagency`\n• `%scrim <descrição>`\n• `%narrar` / `%listanarracoes` / `%limparnarracoes` / `%entrosar`' }
         )
         .setFooter({ text: 'Federação Café - Todos os direitos reservados.' });
 
@@ -1141,6 +1169,22 @@ client.on('messageCreate', async (message) => {
       db.faChannelId = channel.id;
       saveDatabase();
       return message.reply(`✅ Canal de Free Agency definido para: ${channel}`);
+    }
+
+    if (command === 'setscrimchannel') {
+      const channel = message.mentions.channels.first();
+      if (!channel) return message.reply('❌ Mencione um canal válido.');
+      db.scrimChannelId = channel.id;
+      saveDatabase();
+      return message.reply(`✅ Canal de Scrimmages definido para: ${channel}`);
+    }
+
+    if (command === 'setlfping') {
+      const role = message.mentions.roles.first();
+      if (!role) return message.reply('❌ Mencione o cargo de LF Ping. Ex: `%setlfping @LF Ping`');
+      db.lfPingRoleId = role.id;
+      saveDatabase();
+      return message.reply(`✅ Cargo de LF Ping definido para: ${role}`);
     }
 
     if (command === 'setblacklistchannel') {
@@ -1507,7 +1551,7 @@ client.on('messageCreate', async (message) => {
     return message.reply('🔒 **Mercado Fechado!**');
   }
 
-if (command === 'sign') {
+  if (command === 'sign') {
     if (!isCoach(member)) return message.reply('❌ Apenas Coaches/Owners podem fazer ofertas.');
     const coachTeam = getUserTeam(member);
     if (!coachTeam) return message.reply('❌ Você não pertence a nenhum time.');
@@ -1526,17 +1570,13 @@ if (command === 'sign') {
     const teamRole = guild.roles.cache.get(coachTeam.roleId);
     if (teamRole && teamRole.members.size >= db.rosterLimit) return message.reply(`🔋 **Elenco Cheio!**`);
 
-    // Pega os argumentos ignorando a menção ao usuário
     const extraArgs = args.slice(1);
-    
-    // Valida se o usuário colocou pelo menos a Posição e o Status (2 argumentos após a menção)
     if (extraArgs.length < 2) {
       return message.reply('❌ Faltam dados obrigatórios! Uso correto: `%sign @jogador <posição> <status> [informações adicionais]`');
     }
 
     const posicoes = extraArgs[0];
     const statusCara = extraArgs[1];
-    // As informações adicionais passam a ser opcionais (pega tudo que sobrar a partir do 3º argumento)
     const informacoesAdicionais = extraArgs.slice(2).join(' ') || 'Nenhuma informação adicional';
 
     const teamName = teamRole ? teamRole.name : 'NomeDoTime';
