@@ -144,7 +144,7 @@ let db = {
 
 const activeSchedules = [];
 const entrosarCooldowns = new Map(); 
-const scrimCooldowns = new Map(); // 👈 Novo mapa para controlar o cooldown do %scrim
+const scrimCooldowns = new Map(); 
 const lockedTickets = new Set();
 const pendingTickets = new Map();
 const xpCooldowns = new Map();
@@ -651,6 +651,22 @@ client.on('messageCreate', async (message) => {
   const cmdCheck = argsCheck.shift().toLowerCase();
   const member = message.member;
 
+  // ================= VALIDAÇÃO DO CANAL DE COMANDOS =================
+  // Membros comuns só podem usar comandos no canal configurado (db.commandsChannelId).
+  // Staff (Staff Normal ou Staff em Teste) e Administradores podem usar em QUALQUER canal.
+  if (db.commandsChannelId && message.channel.id !== db.commandsChannelId && !isAnyStaff(member)) {
+    const targetChannel = message.guild.channels.cache.get(db.commandsChannelId);
+    const channelMention = targetChannel ? `${targetChannel}` : 'no canal correto';
+
+    const tempMsg = await message.reply(`⚠️ Você só pode usar comandos em ${channelMention}!`);
+    setTimeout(() => {
+      message.delete().catch(() => {});
+      tempMsg.delete().catch(() => {});
+    }, 5000);
+    return;
+  }
+  // =================================================================
+
   if (cmdCheck === 'lockticket') {
     if (!isAnyStaff(member)) return message.reply('❌ Apenas Staff pode usar este comando.');
     if (!message.channel.name.startsWith('ticket-')) return message.reply('⚠️ Este comando só pode ser usado dentro de um canal de ticket.');
@@ -873,16 +889,16 @@ client.on('messageCreate', async (message) => {
     }
   }
 
-  // ================= COMANDO DE SCRIM (Com restrição e cooldown de 2 horas) =================
+  // ================= COMANDO DE SCRIM (Com restrição, cooldown de 2 horas e liberado para Staff em qualquer canal) =================
   if (cmdCheck === 'scrim') {
     if (!canUseScrim(member)) {
       return message.reply('❌ Você não possui permissão para usar o comando `%scrim`. Apenas cargos autorizados podem organizar scrims.');
     }
 
-    // Cooldown de 2 horas (Apenas para membros que não são Admin/Staff oficial, caso queira aplicar a todos, remova o if de isAnyStaff)
     const now = Date.now();
-    const scrimCooldownTime = 2 * 60 * 60 * 1000; // 2 horas em milissegundos
+    const scrimCooldownTime = 2 * 60 * 60 * 1000; // 2 horas
     
+    // Staff oficial e Staff em teste não sofrem cooldown de 2 horas (caso queira aplicar a todos, remova o !isAnyStaff)
     if (!isAnyStaff(member) && scrimCooldowns.has(member.id)) {
       const expirationTime = scrimCooldowns.get(member.id) + scrimCooldownTime;
       if (now < expirationTime) {
@@ -918,34 +934,12 @@ client.on('messageCreate', async (message) => {
       });
       await sentMsg.react('✅').catch(() => {});
       
-      // Salva o momento em que o usuário usou o comando
       scrimCooldowns.set(member.id, now);
 
       return message.reply('✅ Anúncio de Scrim enviado com sucesso!');
     } catch (err) {
       return message.reply('❌ Ocorreu um erro ao enviar a mensagem no canal de Scrimmages.');
     }
-  }
-
-  const isStaffCmd = [
-    'setcommandschannel', 'setmarketchannel', 'setfachannel', 'setscrimchannel', 'setlfping', 'setassistantcargo', 'setblacklistchannel', 
-    'black', 'unblack', 'warn', 'agendar', 'desagendar', 'listagendados',
-    'addpalavra', 'removepalavra', 'listapalavras', 'eliminado', 'deseliminar', 'tutorial', 'ticket', 'verificar',
-    'setlevelcargo', 'removelevelcargo', 'listalevels', 'modolevel', 'setxpboost', 'removexpboost', 'setlevel', 'setxp', 'importarlevels', 'resetarxp', 'resetlevels',
-    'lockticket', 'unlockticket', 'fecharticket', 'abrirjanela', 'fecharjanela', 'setrosterlimit', 'setownercargos', 'addteam', 'addteams', 'removeteam',
-    'addscrimrole', 'removescrimrole', 'listascrimroles'
-  ].includes(cmdCheck);
-
-  if (db.commandsChannelId && message.channel.id !== db.commandsChannelId && !isStaffCmd && !isAnyStaff(member)) {
-    const targetChannel = message.guild.channels.cache.get(db.commandsChannelId);
-    const channelMention = targetChannel ? `${targetChannel}` : 'no canal correto';
-
-    const tempMsg = await message.reply(`⚠️ Você só pode usar comandos em ${channelMention}!`);
-    setTimeout(() => {
-      message.delete().catch(() => {});
-      tempMsg.delete().catch(() => {});
-    }, 5000);
-    return;
   }
 
   if (cmdCheck === 'freeagency' || cmdCheck === 'fa') {
