@@ -1067,11 +1067,10 @@ client.on('messageCreate', async (message) => {
 
       const embedRR = new EmbedBuilder()
         .setColor(0x442604)
-        .setAuthor({ name: 'Professional Classic Soccer [PCS]', iconURL: serverIcon })
+        .setAuthor({ name: '[SPL] Federação Café', iconURL: serverIcon })
         .setTitle('Reaction Roles')
         .setDescription(
-          `🇧🇷 Pegue cargo de pings aqui, como scrim ping, match ping, friendly ping, etc.\n\n` +
-          `🇬🇧 Get Ping roles here, such as Scrim ping, Match ping, friendly ping, etc.`
+          `🇧🇷 Escolha seus pings como Scrim Ping, Match Ping, Results Ping e etc.`
         )
         .setThumbnail(serverIcon)
         .setFooter({ text: 'Prezando por uma comunidade melhor.', iconURL: serverIcon })
