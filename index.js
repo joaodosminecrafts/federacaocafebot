@@ -7,6 +7,7 @@ const {
   ActionRowBuilder, 
   ButtonBuilder, 
   ButtonStyle, 
+  StringSelectMenuBuilder, 
   ComponentType,
   ChannelType 
 } = require('discord.js');
@@ -98,7 +99,7 @@ const DEFAULT_BANNED_WORDS = [
 ];
 
 const DEFAULT_LEVEL_ROLES = [
-  { level: 5, roleId: '15768211304491254330' },
+  { level: 5, roleId: '1576821130449125433' },
   { level: 20, roleId: '1576822058778624181' },
   { level: 50, roleId: '1576822342670098533' },
   { level: 75, roleId: '1576822415433146470' },
@@ -373,18 +374,20 @@ async function syncMemberLevelRoles(member, currentLevel) {
     const highestReward = eligibleRewards[eligibleRewards.length - 1];
     for (const reward of sortedRewards) {
       if (reward.roleId !== highestReward.roleId && member.roles.cache.has(reward.roleId)) {
-        await member.roles.remove(reward.roleId).catch(() => {});
+        await member.roles.remove(reward.roleId).catch((err) => console.error(`[LEVEL ROLE] Erro ao remover cargo ${reward.roleId}:`, err));
       }
     }
-    if (!member.roles.cache.has(highestReward.roleId)) {
-      await member.roles.add(highestReward.roleId).catch(() => {});
-      highestAddedRole = highestReward.roleId;
+    const roleObj = member.guild.roles.cache.get(highestReward.roleId) || await member.guild.roles.fetch(highestReward.roleId).catch(() => null);
+    if (roleObj && !member.roles.cache.has(roleObj.id)) {
+      await member.roles.add(roleObj.id).catch((err) => console.error(`[LEVEL ROLE] Erro ao adicionar cargo ${roleObj.id}:`, err));
+      highestAddedRole = roleObj.id;
     }
   } else {
     for (const reward of eligibleRewards) {
-      if (!member.roles.cache.has(reward.roleId)) {
-        await member.roles.add(reward.roleId).catch(() => {});
-        highestAddedRole = reward.roleId;
+      const roleObj = member.guild.roles.cache.get(reward.roleId) || await member.guild.roles.fetch(reward.roleId).catch(() => null);
+      if (roleObj && !member.roles.cache.has(roleObj.id)) {
+        await member.roles.add(roleObj.id).catch((err) => console.error(`[LEVEL ROLE] Erro ao adicionar cargo ${roleObj.id}:`, err));
+        highestAddedRole = roleObj.id;
       }
     }
   }
@@ -453,6 +456,34 @@ client.on('messageReactionRemove', async (reaction, user) => {
 });
 
 client.on('interactionCreate', async (interaction) => {
+  // ================= TRATAMENTO DO MENU DE REACTION ROLES =================
+  if (interaction.isStringSelectMenu() && interaction.customId === 'reaction_roles_menu') {
+    await interaction.deferReply({ ephemeral: true });
+
+    const selectedRoleId = interaction.values[0];
+    const member = interaction.member;
+    const guild = interaction.guild;
+
+    const role = guild.roles.cache.get(selectedRoleId) || await guild.roles.fetch(selectedRoleId).catch(() => null);
+
+    if (!role) {
+      return interaction.editReply({ content: '❌ O cargo selecionado não foi encontrado no servidor.' });
+    }
+
+    try {
+      if (member.roles.cache.has(selectedRoleId)) {
+        await member.roles.remove(selectedRoleId);
+        return interaction.editReply({ content: `🗑️ O cargo **${role.name}** foi removido de você com sucesso!` });
+      } else {
+        await member.roles.add(selectedRoleId);
+        return interaction.editReply({ content: `✅ O cargo **${role.name}** foi adicionado a você com sucesso!` });
+      }
+    } catch (err) {
+      console.error('[ERRO REACTION ROLE]:', err);
+      return interaction.editReply({ content: '❌ Ocorreu um erro ao alterar seus cargos. Verifique a hierarquia de cargos do bot.' });
+    }
+  }
+
   if (!interaction.isButton()) return;
 
   const customId = interaction.customId;
@@ -475,7 +506,7 @@ client.on('interactionCreate', async (interaction) => {
       await closeTicketAndNotify(
         interaction.channel, 
         interaction.guild, 
-        'Atendimento finalizado (Fechado pelo botão do ticket).', 
+        'Atendimento finalizado (Fechado pelo botão du ticket).', 
         `<@${member.id}> (${member.user.tag})`
       );
     }, 1500);
@@ -627,19 +658,14 @@ client.on('messageCreate', async (message) => {
 
       if (leveledUp) {
         const isConfiguredLevelReward = db.levelRoles.some(r => r.level === userData.level);
+        await syncMemberLevelRoles(message.member, userData.level);
 
         if (isConfiguredLevelReward) {
-          const newRoleId = await syncMemberLevelRoles(message.member, userData.level);
-          let levelUpMsg = `🎉 Parabéns <@${message.author.id}>! Você atingiu o **Nível ${userData.level}**!`;
-          if (newRoleId) {
-            levelUpMsg += `\n🏆 Você desbloqueou o cargo <@&${newRoleId}>!`;
-          }
+          const levelUpMsg = `🎉 Parabéns <@${message.author.id}>! Você atingiu o **Nível ${userData.level}**!\n🏆 Verifique seus cargos para conferir sua nova recompensa!`;
           message.channel.send({
             content: levelUpMsg,
             allowedMentions: { users: [message.author.id], roles: [] }
           }).catch(() => {});
-        } else {
-          await syncMemberLevelRoles(message.member, userData.level);
         }
       }
     }
@@ -652,8 +678,6 @@ client.on('messageCreate', async (message) => {
   const member = message.member;
 
   // ================= VALIDAÇÃO DO CANAL DE COMANDOS =================
-  // Membros comuns só podem usar comandos no canal configurado (db.commandsChannelId).
-  // Staff (Staff Normal ou Staff em Teste) e Administradores podem usar em QUALQUER canal.
   if (db.commandsChannelId && message.channel.id !== db.commandsChannelId && !isAnyStaff(member)) {
     const targetChannel = message.guild.channels.cache.get(db.commandsChannelId);
     const channelMention = targetChannel ? `${targetChannel}` : 'no canal correto';
@@ -889,16 +913,15 @@ client.on('messageCreate', async (message) => {
     }
   }
 
-  // ================= COMANDO DE SCRIM (Com restrição, cooldown de 2 horas e liberado para Staff em qualquer canal) =================
+  // ================= COMANDO DE SCRIM =================
   if (cmdCheck === 'scrim') {
     if (!canUseScrim(member)) {
       return message.reply('❌ Você não possui permissão para usar o comando `%scrim`. Apenas cargos autorizados podem organizar scrims.');
     }
 
     const now = Date.now();
-    const scrimCooldownTime = 2 * 60 * 60 * 1000; // 2 horas
+    const scrimCooldownTime = 2 * 60 * 60 * 1000; 
     
-    // Staff oficial e Staff em teste não sofrem cooldown de 2 horas (caso queira aplicar a todos, remova o !isAnyStaff)
     if (!isAnyStaff(member) && scrimCooldowns.has(member.id)) {
       const expirationTime = scrimCooldowns.get(member.id) + scrimCooldownTime;
       if (now < expirationTime) {
@@ -1026,7 +1049,7 @@ client.on('messageCreate', async (message) => {
     'setblacklistchannel', 'setcommandschannel', 'setrosterlimit', 
     'setownercargos', 'addteam', 'addteams', 'removeteam', 
     'black', 'unblack', 
-    'eliminado', 'deseliminar', 'tutorial', 'ticket', 'verificar',
+    'eliminado', 'deseliminar', 'tutorial', 'ticket', 'verificar', 'reactionrole',
     'setlevelcargo', 'removelevelcargo', 'listalevels', 'modolevel', 'setxpboost', 'removexpboost', 'setlevel', 'setxp', 'importarlevels', 'resetarxp', 'resetlevels',
     'addscrimrole', 'removescrimrole', 'listascrimroles'
   ];
@@ -1035,6 +1058,78 @@ client.on('messageCreate', async (message) => {
     if (!isFullStaff(member)) {
       return message.reply('❌ Apenas a **Staff Oficial** pode usar este comando.');
     }
+
+    // ================= NOVO COMANDO: REACTION ROLE (MENU SUSPENSO) =================
+    if (command === 'reactionrole') {
+      await message.delete().catch(() => {});
+
+      const serverIcon = guild.iconURL({ dynamic: true, size: 256 }) || TICKET_THUMBNAIL;
+
+      const embedRR = new EmbedBuilder()
+        .setColor(0x442604)
+        .setAuthor({ name: 'Professional Classic Soccer [PCS]', iconURL: serverIcon })
+        .setTitle('Reaction Roles')
+        .setDescription(
+          `🇧🇷 Pegue cargo de pings aqui, como scrim ping, match ping, friendly ping, etc.\n\n` +
+          `🇬🇧 Get Ping roles here, such as Scrim ping, Match ping, friendly ping, etc.`
+        )
+        .setThumbnail(serverIcon)
+        .setFooter({ text: 'Prezando por uma comunidade melhor.', iconURL: serverIcon })
+        .setTimestamp();
+
+      const selectMenu = new StringSelectMenuBuilder()
+        .setCustomId('reaction_roles_menu')
+        .setPlaceholder('Make a selection')
+        .addOptions([
+          {
+            label: 'Scrim Ping',
+            description: 'Seja notificado quando algum membro estiver organizando um Jogo!',
+            value: '1561032921878634598',
+            emoji: '⚔️'
+          },
+          {
+            label: 'Miscellaneous Ping',
+            description: 'Seja notificado quando houver algum Evento/Brincadeiras da Liga!',
+            value: '1561045617453572297',
+            emoji: '🎱'
+          },
+          {
+            label: 'News Ping',
+            description: 'Seja notificado quando sair uma Notícia!',
+            value: '1561880628239007824',
+            emoji: '📰'
+          },
+          {
+            label: 'Match Ping',
+            description: 'Seja notificado quando sair o Link e Nick de alguma partida da Liga!',
+            value: '1577450721648058550',
+            emoji: '🎯'
+          },
+          {
+            label: 'Results Ping',
+            description: 'Seja notificado quando sair o Resultado de alguma partida!',
+            value: '1577436671731957760',
+            emoji: '✅'
+          },
+          {
+            label: 'Scouting Ping',
+            description: 'Seja notificado quando houver alguma Peneira para um time oficial!',
+            value: '1565408531262345386',
+            emoji: '🎣'
+          },
+          {
+            label: 'Stream Ping',
+            description: 'Seja notificado quando houver alguma transmissão de alguma partida!',
+            value: '1561880748095705209',
+            emoji: '📺'
+          }
+        ]);
+
+      const row = new ActionRowBuilder().addComponents(selectMenu);
+
+      return message.channel.send({ embeds: [embedRR], components: [row] });
+    }
+    // ==============================================================================
 
     if (command === 'addscrimrole') {
       const role = message.mentions.roles.first();
@@ -1322,15 +1417,15 @@ client.on('messageCreate', async (message) => {
     if (command === 'tutorial') {
       const embedTutorial = new EmbedBuilder()
         .setColor(0x00AE86)
-        .setTitle('📚 Tutorial Completo - Federação Café Bot')
+        .setTitle('📚 Tutorial Completo - Bot')
         .setDescription('Aqui está a lista de todos os comandos e funções do bot organizadas por nível de permissão:')
         .addFields(
           { name: '🔰 Staff em Teste & Staff Oficial', value: '• `%warn @usuario <motivo>`\n• `%addpalavra` / `%removepalavra` / `%listapalavras`\n• `%agendar` / `%listagendados` / `%desagendar` *(sem everyone/here)*\n• `%fecharticket <motivo>` / `%lockticket` / `%unlockticket`' },
-          { name: '⚙️ Exclusivo Staff Oficial (Configurações & Punições)', value: '• `%black @usuario <motivo> <tempo> <robux> <pix>`\n• `%unblack @usuario C <motivo>`\n• `%eliminado @Time` / `%deseliminar @Time`\n• `%addscrimrole @Cargo` / `%removescrimrole @Cargo` / `%listascrimroles`\n• `%setcommandschannel` / `%setmarketchannel` / `%setfachannel` / `%setscrimchannel` / `%setlfping` / `%setblacklistchannel`\n• `%setownercargos` / `%setassistantcargo` / `%setrosterlimit`\n• `%abrirjanela` / `%fecharjanela` / `%ticket` / `%verificar`\n• `%teams` / `%roster` / `%addteam` / `%addteams` / `%removeteam`' },
+          { name: '⚙️ Exclusivo Staff Oficial (Configurações & Punições)', value: '• `%black @usuario <motivo> <tempo> <robux> <pix>`\n• `%unblack @usuario C <motivo>`\n• `%eliminado @Time` / `%deseliminar @Time`\n• `%reactionrole`\n• `%addscrimrole @Cargo` / `%removescrimrole @Cargo` / `%listascrimroles`\n• `%setcommandschannel` / `%setmarketchannel` / `%setfachannel` / `%setscrimchannel` / `%setlfping` / `%setblacklistchannel`\n• `%setownercargos` / `%setassistantcargo` / `%setrosterlimit`\n• `%abrirjanela` / `%fecharjanela` / `%ticket` / `%verificar`\n• `%teams` / `%roster` / `%addteam` / `%addteams` / `%removeteam`' },
           { name: '🏆 Sistema de Levels e Multiplicadores', value: '• `%rank` / `%top` (Comunidade)\n• `%setlevelcargo <nível> @Cargo` / `%removelevelcargo <nível>`\n• `%setxpboost @Cargo <mult>` / `%removexpboost @Cargo`\n• `%modolevel <acumular|substituir>` / `%listalevels`\n• `%setlevel @user <nível>` / `%setxp @user <xp>`\n• `%importarlevels @user1 <nível> <xp> | @user2 <nível> <xp>`\n• `%resetarxp confirmar`' },
           { name: '👔 Club Owners & Comunidade', value: '• `%setassistent @jogador` / `%removeassistent @jogador`\n• `%sign` / `%release` / `%demand` / `%freeagency`\n• `%scrim <descrição>` *(com cooldown de 2 horas)*\n• `%entrosar`' }
         )
-        .setFooter({ text: 'Federação Café - Todos os direitos reservados.' });
+        .setFooter({ text: 'Todos os direitos reservados.' });
 
       return message.reply({ embeds: [embedTutorial] });
     }
@@ -1464,7 +1559,7 @@ client.on('messageCreate', async (message) => {
 
       const embedDM = new EmbedBuilder()
         .setColor(0x2B2D31)
-        .setTitle('⛔ Você foi Blacklistado - Federação Café')
+        .setTitle('⛔ Você foi Blacklistado')
         .setDescription(
           `${baseDescription}\n\n` +
           `🔗 **Entre no servidor de Ban Appeals para justificar/pagar seu banimento:**\nhttps://discord.gg/pfPKPPaUuN`
@@ -1690,9 +1785,9 @@ client.on('messageCreate', async (message) => {
 
     const embedContract = new EmbedBuilder()
       .setColor(0x442604)
-      .setAuthor({ name: 'Federação Café', iconURL: serverLogoUrl })
+      .setAuthor({ name: 'Professional Classic Soccer', iconURL: serverLogoUrl })
       .setDescription(
-        `Proposta da Federação Café ☕<:cafe:1560387904792961106>\n\n` +
+        `Proposta de Contrato\n\n` +
         `📋 **Contrato:**\n` +
         `ENVIADO POR: <@${member.id}>\n\n` +
         `👥 **Time:**\n` +
@@ -1736,7 +1831,7 @@ client.on('messageCreate', async (message) => {
         if (i.customId === `decline_${proposalId}`) {
           const embedDeclined = new EmbedBuilder()
             .setColor(0x442604)
-            .setAuthor({ name: 'Federação Café', iconURL: serverLogoUrl })
+            .setAuthor({ name: 'Professional Classic Soccer', iconURL: serverLogoUrl })
             .setDescription(
               `Contrato Recusado. ⛔\n\n` +
               `**Você Recusou o Contrato.** ⛔\n` +
@@ -1765,7 +1860,7 @@ client.on('messageCreate', async (message) => {
 
           const embedLog = new EmbedBuilder()
             .setColor(0xD35400)
-            .setAuthor({ name: 'Federação Café - Transaction', iconURL: currentServerLogo })
+            .setAuthor({ name: 'Transaction', iconURL: currentServerLogo })
             .setTitle('Offer Accepted')
             .setDescription(`<@${targetUser.id}> foi **contratado pelo** <@&${coachTeam.roleId}> ${coachTeam.emoji}:`)
             .setThumbnail(currentTeamThumb)
@@ -1784,7 +1879,7 @@ client.on('messageCreate', async (message) => {
 
           const embedAccepted = new EmbedBuilder()
             .setColor(0x442604)
-            .setAuthor({ name: 'Federação Café', iconURL: currentServerLogo })
+            .setAuthor({ name: 'Professional Classic Soccer', iconURL: currentServerLogo })
             .setDescription(
               `Contrato Aceito. ✅\n\n` +
               `**Você aceitou o Contrato!** ✅\n` +
@@ -1825,7 +1920,7 @@ client.on('messageCreate', async (message) => {
 
     const embed = new EmbedBuilder()
       .setColor(0xE74C3C)
-      .setAuthor({ name: 'Federação Café - Transaction', iconURL: serverLogoUrl })
+      .setAuthor({ name: 'Transaction', iconURL: serverLogoUrl })
       .setTitle('Player Released')
       .setDescription(`<@${targetUser.id}> foi **demitido pelo** <@&${team.roleId}> ${team.emoji}:`)
       .setThumbnail(userAvatar)
@@ -1858,7 +1953,7 @@ client.on('messageCreate', async (message) => {
 
     const embed = new EmbedBuilder()
       .setColor(0x00A8FF)
-      .setAuthor({ name: 'Federação Café - Transaction', iconURL: serverLogoUrl })
+      .setAuthor({ name: 'Transaction', iconURL: serverLogoUrl })
       .setTitle('Player Demanded')
       .setDescription(`<@${member.id}> se **auto-demitiu de** <@&${team.roleId}> ${team.emoji}:`)
       .setThumbnail(userAvatar)
